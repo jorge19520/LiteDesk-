@@ -116,21 +116,21 @@ Como funcionara LiteDesk (APK ultraligero de ~2 a 4 MB):
         directo en un SurfaceView a pantalla completa.
 [*] 3.3 Procesar VideoFrame (h264s / vp8s), keyframes (SPS/PPS + IDR), cambios
         de tamano, solicitud de refresh_video y confirmacion video_received.
-[ ] 3.4 Compilar en GitHub Actions, transferir el APK a la tablet por SSH/SCP y
+[*] 3.4 Compilar en GitHub Actions, transferir el APK a la tablet por SSH/SCP y
         probar en vivo viendo el escritorio de tu PC por IP directa (puerto 21118).
 
 === FASE 4: CONTROL REMOTO COMPLETO (MOUSE, GESTOS Y TECLADO) ===
-[ ] 4.1 Implementar transformacion exacta de coordenadas tactiles del SurfaceView
+[*] 4.1 Implementar transformacion exacta de coordenadas tactiles del SurfaceView
         (respetando proporcion, zoom y desplazamiento) a coordenadas del monitor.
-[ ] 4.2 Implementar envio de MouseEvent:
+[*] 4.2 Implementar envio de MouseEvent:
         - Toque corto: clic izquierdo
         - Doble toque: doble clic
         - Toque prolongado (o modo boton): clic derecho
         - Arrastre: mover / arrastrar ventanas
         - Dos dedos: rueda de desplazamiento (scroll)
-[ ] 4.3 Crear barra flotante colapsable (teclado, clic derecho, Esc, Tab, Ctrl,
+[*] 4.3 Crear barra flotante colapsable (teclado, clic derecho, Esc, Tab, Ctrl,
         Alt, Win, Enter, Backspace, Ctrl+Alt+Del, cambiar monitor, desconectar).
-[ ] 4.4 Implementar envio de KeyEvent (caracteres Unicode/ASCII y teclas de
+[*] 4.4 Implementar envio de KeyEvent (caracteres Unicode/ASCII y teclas de
         control desde el teclado virtual de Android).
 [ ] 4.5 Compilar en GitHub Actions y validar control completo del PC desde la
         tablet M1092R-1.

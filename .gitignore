@@ -10,7 +10,8 @@ local.properties
 .idea/
 .DS_Store
 
-# Signing keys & secrets (never commit)
+# Signing keys & secrets (never commit release keys; only fixed debug keystore is tracked)
 *.jks
 *.keystore
+!app/debug.keystore
 key.properties

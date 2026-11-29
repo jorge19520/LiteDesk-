@@ -1,27 +1,57 @@
 package com.litedesk.app;
 
 import android.app.Activity;
+import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.litedesk.app.protocol.InputProtocol;
 import com.litedesk.app.protocol.RustDeskSession;
 import com.litedesk.app.video.VideoDecoder;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import hbb.MessageOuterClass;
 
 /**
- * Fullscreen hardware-decoded remote desktop viewer (Phase 3 MVP).
+ * Fullscreen hardware-decoded remote desktop viewer & interactive controller (Phase 4).
+ *
+ * Gestures:
+ *  - Direct Touch mode (default):
+ *      * Short tap: left click at exact touched pixel
+ *      * Long press (450ms): right click at exact touched pixel
+ *      * 1-finger drag: left-button drag (move windows / select text)
+ *      * 2-finger drag: scroll wheel
+ *      * 2-finger tap: right click
+ *  - Trackpad mode ("Mouse" toggle on toolbar):
+ *      * 1-finger drag: move cursor without clicking (hover / aim precisely)
+ *      * 1-finger tap: left click at cursor
+ *      * 1-finger long press + drag: drag with left button held
+ *      * 2-finger tap: right click at cursor
+ *      * 2-finger drag: scroll wheel
  */
 public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         RustDeskSession.Listener, VideoDecoder.StatsListener {
@@ -32,25 +62,90 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     public static final String EXTRA_QUALITY = "quality";
     public static final String EXTRA_CODEC = "codec";
 
+    private static final long LONG_PRESS_MS = 450;
+    private static final long MOVE_THROTTLE_MS = 16;
+    private static final String SENTINEL = " ";
+
     private FrameLayout rootLayout;
     private SurfaceView surfaceView;
     private TextView hudText;
     private TextView overlayStatus;
-    private LinearLayout hudBar;
+    private LinearLayout expandedTools;
+    private Button toggleMenuBtn;
+    private Button modeBtn;
+    private Button rightClickBtn;
+    private Button ctrlBtn;
+    private Button altBtn;
+    private Button monitorBtn;
+    private LinearLayout keyboardBar;
+    private EditText keyboardInput;
 
     private VideoDecoder videoDecoder;
     private RustDeskSession session;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private String peerName = "";
+    private int displayOffsetX = 0;
+    private int displayOffsetY = 0;
     private int remoteWidth = 1280;
     private int remoteHeight = 720;
     private long lastRttMs = 0;
+
+    // Input & toolbar state
+    private boolean toolsExpanded = false;
+    private boolean trackpadMode = false;
+    private boolean nextTapRightClick = false;
+    private boolean stickyCtrl = false;
+    private boolean stickyAlt = false;
+    private boolean updatingSentinel = false;
+
+    // Virtual cursor position (remote coords) used in Trackpad mode
+    private int cursorX = 640;
+    private int cursorY = 360;
+
+    // Touch gesture tracking
+    private float downX, downY;
+    private float lastX, lastY;
+    private float twoFingerLastX, twoFingerLastY;
+    private float scrollAccumX = 0f, scrollAccumY = 0f;
+    private int maxPointers = 0;
+    private boolean isDragging = false;
+    private boolean isLeftDown = false;
+    private boolean longPressTriggered = false;
+    private boolean twoFingerMoved = false;
+    private long lastMoveSentMs = 0;
+    private int touchSlopPx;
+
+    private final Runnable longPressRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (isDragging || maxPointers > 1 || session == null) return;
+            longPressTriggered = true;
+            if (trackpadMode) {
+                // Start left-button drag in trackpad mode
+                isLeftDown = true;
+                session.sendMouseMove(cursorX, cursorY);
+                session.sendMouseButton(InputProtocol.MOUSE_BUTTON_LEFT, true, cursorX, cursorY, consumeModifiers());
+                showBriefHud("Arrastrando...");
+            } else {
+                // Direct touch long press -> right click
+                int[] rc = mapTouch(downX, downY);
+                cursorX = rc[0];
+                cursorY = rc[1];
+                session.sendMouseClick(InputProtocol.MOUSE_BUTTON_RIGHT, rc[0], rc[1], consumeModifiers());
+                showBriefHud("Clic derecho");
+            }
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         enterImmersive();
+
+        touchSlopPx = dp(12);
 
         rootLayout = new FrameLayout(this);
         rootLayout.setBackgroundColor(Color.BLACK);
@@ -63,78 +158,28 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         );
         rootLayout.addView(surfaceView, svLp);
         surfaceView.getHolder().addCallback(this);
+        surfaceView.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                return handleSurfaceTouch(event);
+            }
+        });
 
-        // Centered status overlay (hidden once video frames render)
+        // Centered status overlay
         overlayStatus = new TextView(this);
         overlayStatus.setText("Iniciando sesion...");
         overlayStatus.setTextColor(Color.WHITE);
         overlayStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         overlayStatus.setBackgroundColor(Color.parseColor("#CC11161D"));
         overlayStatus.setPadding(dp(20), dp(14), dp(20), dp(14));
-        FrameLayout.LayoutParams ovLp = new FrameLayout.LayoutParams(
+        rootLayout.addView(overlayStatus, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER
-        );
-        rootLayout.addView(overlayStatus, ovLp);
+        ));
 
-        // Compact top translucent HUD bar
-        hudBar = new LinearLayout(this);
-        hudBar.setOrientation(LinearLayout.HORIZONTAL);
-        hudBar.setGravity(Gravity.CENTER_VERTICAL);
-        hudBar.setBackgroundColor(Color.parseColor("#99000000"));
-        hudBar.setPadding(dp(10), dp(4), dp(10), dp(4));
-
-        hudText = new TextView(this);
-        hudText.setText("LiteDesk | Conectando...");
-        hudText.setTextColor(Color.parseColor("#81D4FA"));
-        hudText.setTypeface(Typeface.MONOSPACE);
-        hudText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        hudBar.addView(hudText);
-
-        Button refreshBtn = new Button(this);
-        refreshBtn.setText("Refrescar");
-        refreshBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        refreshBtn.setTextColor(Color.WHITE);
-        refreshBtn.setBackgroundColor(Color.parseColor("#0277BD"));
-        refreshBtn.setPadding(dp(10), dp(2), dp(10), dp(2));
-        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                dp(32)
-        );
-        btnLp.leftMargin = dp(10);
-        refreshBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (session != null) {
-                    session.requestRefreshVideo();
-                }
-            }
-        });
-        hudBar.addView(refreshBtn, btnLp);
-
-        Button exitBtn = new Button(this);
-        exitBtn.setText("Salir");
-        exitBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        exitBtn.setTextColor(Color.WHITE);
-        exitBtn.setBackgroundColor(Color.parseColor("#C62828"));
-        exitBtn.setPadding(dp(10), dp(2), dp(10), dp(2));
-        exitBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                finish();
-            }
-        });
-        hudBar.addView(exitBtn, btnLp);
-
-        FrameLayout.LayoutParams hudLp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.RIGHT
-        );
-        hudLp.topMargin = dp(6);
-        hudLp.rightMargin = dp(8);
-        rootLayout.addView(hudBar, hudLp);
+        buildFloatingToolbar();
+        buildKeyboardBar();
 
         setContentView(rootLayout);
 
@@ -153,6 +198,530 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         session = new RustDeskSession(cfg, videoDecoder, this);
     }
 
+    private void buildFloatingToolbar() {
+        LinearLayout topContainer = new LinearLayout(this);
+        topContainer.setOrientation(LinearLayout.VERTICAL);
+        topContainer.setGravity(Gravity.RIGHT);
+
+        // Compact always-visible header pill (HUD + Menu toggle)
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        headerRow.setBackgroundColor(Color.parseColor("#99000000"));
+        headerRow.setPadding(dp(8), dp(3), dp(4), dp(3));
+
+        hudText = new TextView(this);
+        hudText.setText("LiteDesk");
+        hudText.setTextColor(Color.parseColor("#81D4FA"));
+        hudText.setTypeface(Typeface.MONOSPACE);
+        hudText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        headerRow.addView(hudText);
+
+        toggleMenuBtn = makeToolBtn("Menu", "#0277BD", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toolsExpanded = !toolsExpanded;
+                expandedTools.setVisibility(toolsExpanded ? View.VISIBLE : View.GONE);
+                toggleMenuBtn.setText(toolsExpanded ? "Ocultar" : "Menu");
+            }
+        });
+        headerRow.addView(toggleMenuBtn, btnParams(6));
+
+        topContainer.addView(headerRow);
+
+        // Expandable controls panel (2 compact scrollable rows)
+        expandedTools = new LinearLayout(this);
+        expandedTools.setOrientation(LinearLayout.VERTICAL);
+        expandedTools.setBackgroundColor(Color.parseColor("#CC11161D"));
+        expandedTools.setPadding(dp(6), dp(6), dp(6), dp(6));
+        expandedTools.setVisibility(View.GONE);
+
+        // Row 1: Main session actions
+        HorizontalScrollView scroll1 = new HorizontalScrollView(this);
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        scroll1.addView(row1);
+
+        row1.addView(makeToolBtn("Teclado", "#00897B", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleKeyboard();
+            }
+        }), btnParams(0));
+
+        modeBtn = makeToolBtn("Modo: Tactil", "#1565C0", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                trackpadMode = !trackpadMode;
+                modeBtn.setText(trackpadMode ? "Modo: Mouse" : "Modo: Tactil");
+                modeBtn.setBackgroundColor(Color.parseColor(trackpadMode ? "#6A1B9A" : "#1565C0"));
+            }
+        });
+        row1.addView(modeBtn, btnParams(6));
+
+        rightClickBtn = makeToolBtn("Clic Der", "#455A64", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (trackpadMode) {
+                    if (session != null) {
+                        session.sendMouseClick(InputProtocol.MOUSE_BUTTON_RIGHT, cursorX, cursorY, consumeModifiers());
+                    }
+                } else {
+                    nextTapRightClick = !nextTapRightClick;
+                    rightClickBtn.setBackgroundColor(Color.parseColor(nextTapRightClick ? "#EF6C00" : "#455A64"));
+                }
+            }
+        });
+        row1.addView(rightClickBtn, btnParams(6));
+
+        monitorBtn = makeToolBtn("Monitor", "#37474F", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (session != null) session.switchNextDisplay();
+            }
+        });
+        monitorBtn.setVisibility(View.GONE);
+        row1.addView(monitorBtn, btnParams(6));
+
+        row1.addView(makeToolBtn("Refrescar", "#0277BD", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (session != null) session.requestRefreshVideo();
+            }
+        }), btnParams(6));
+
+        row1.addView(makeToolBtn("Salir", "#C62828", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                finish();
+            }
+        }), btnParams(6));
+
+        expandedTools.addView(scroll1);
+
+        // Row 2: Special PC keys + sticky modifiers
+        HorizontalScrollView scroll2 = new HorizontalScrollView(this);
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        scroll2.addView(row2);
+
+        LinearLayout.LayoutParams r2Lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        r2Lp.topMargin = dp(6);
+
+        row2.addView(makeKeyBtn("Esc", MessageOuterClass.ControlKey.Escape), btnParams(0));
+        row2.addView(makeKeyBtn("Tab", MessageOuterClass.ControlKey.Tab), btnParams(4));
+
+        ctrlBtn = makeToolBtn("Ctrl", "#37474F", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                stickyCtrl = !stickyCtrl;
+                updateModifierButtons();
+            }
+        });
+        row2.addView(ctrlBtn, btnParams(4));
+
+        altBtn = makeToolBtn("Alt", "#37474F", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                stickyAlt = !stickyAlt;
+                updateModifierButtons();
+            }
+        });
+        row2.addView(altBtn, btnParams(4));
+
+        row2.addView(makeKeyBtn("Win", MessageOuterClass.ControlKey.Meta), btnParams(4));
+        row2.addView(makeKeyBtn("Del", MessageOuterClass.ControlKey.Delete), btnParams(4));
+        row2.addView(makeKeyBtn("Enter", MessageOuterClass.ControlKey.Return), btnParams(4));
+        row2.addView(makeKeyBtn("<", MessageOuterClass.ControlKey.LeftArrow), btnParams(4));
+        row2.addView(makeKeyBtn("^", MessageOuterClass.ControlKey.UpArrow), btnParams(4));
+        row2.addView(makeKeyBtn("v", MessageOuterClass.ControlKey.DownArrow), btnParams(4));
+        row2.addView(makeKeyBtn(">", MessageOuterClass.ControlKey.RightArrow), btnParams(4));
+        row2.addView(makeKeyBtn("C+A+D", MessageOuterClass.ControlKey.CtrlAltDel), btnParams(4));
+
+        expandedTools.addView(scroll2, r2Lp);
+        topContainer.addView(expandedTools);
+
+        FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.RIGHT
+        );
+        topLp.topMargin = dp(4);
+        topLp.rightMargin = dp(6);
+        rootLayout.addView(topContainer, topLp);
+    }
+
+    private void buildKeyboardBar() {
+        keyboardBar = new LinearLayout(this);
+        keyboardBar.setOrientation(LinearLayout.HORIZONTAL);
+        keyboardBar.setGravity(Gravity.CENTER_VERTICAL);
+        keyboardBar.setBackgroundColor(Color.parseColor("#E611161D"));
+        keyboardBar.setPadding(dp(8), dp(6), dp(8), dp(6));
+        keyboardBar.setVisibility(View.GONE);
+
+        keyboardInput = new EditText(this);
+        keyboardInput.setTextColor(Color.WHITE);
+        keyboardInput.setHint("Escribe aqui para enviar texto al PC...");
+        keyboardInput.setHintTextColor(Color.parseColor("#78909C"));
+        keyboardInput.setBackgroundColor(Color.parseColor("#1E2732"));
+        keyboardInput.setPadding(dp(10), dp(6), dp(10), dp(6));
+        keyboardInput.setSingleLine(true);
+        keyboardInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        keyboardInput.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        resetSentinel();
+
+        keyboardInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (updatingSentinel || session == null) return;
+                String current = s.toString();
+                if (current.length() == 0) {
+                    // User hit Backspace deleting our sentinel space
+                    session.sendControlKeyTap(MessageOuterClass.ControlKey.Backspace, consumeModifiers());
+                    resetSentinel();
+                } else if (current.startsWith(SENTINEL) && current.length() > SENTINEL.length()) {
+                    String typed = current.substring(SENTINEL.length());
+                    session.sendText(typed, consumeModifiers());
+                    resetSentinel();
+                } else if (!SENTINEL.equals(current)) {
+                    session.sendText(current, consumeModifiers());
+                    resetSentinel();
+                }
+            }
+        });
+
+        keyboardInput.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
+                if (session != null) {
+                    session.sendControlKeyTap(MessageOuterClass.ControlKey.Return, consumeModifiers());
+                }
+                return true;
+            }
+        });
+
+        keyboardInput.setOnKeyListener(new View.OnKeyListener() {
+            @Override
+            public boolean onKey(View v, int keyCode, KeyEvent event) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN && session != null) {
+                    if (keyCode == KeyEvent.KEYCODE_ENTER) {
+                        session.sendControlKeyTap(MessageOuterClass.ControlKey.Return, consumeModifiers());
+                        return true;
+                    } else if (keyCode == KeyEvent.KEYCODE_DEL) {
+                        session.sendControlKeyTap(MessageOuterClass.ControlKey.Backspace, consumeModifiers());
+                        resetSentinel();
+                        return true;
+                    }
+                }
+                return false;
+            }
+        });
+
+        LinearLayout.LayoutParams etLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        keyboardBar.addView(keyboardInput, etLp);
+
+        keyboardBar.addView(makeToolBtn("Borrar", "#455A64", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (session != null) {
+                    session.sendControlKeyTap(MessageOuterClass.ControlKey.Backspace, consumeModifiers());
+                }
+            }
+        }), btnParams(6));
+
+        keyboardBar.addView(makeToolBtn("Enter", "#0277BD", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (session != null) {
+                    session.sendControlKeyTap(MessageOuterClass.ControlKey.Return, consumeModifiers());
+                }
+            }
+        }), btnParams(6));
+
+        keyboardBar.addView(makeToolBtn("X", "#C62828", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideKeyboard();
+            }
+        }), btnParams(6));
+
+        FrameLayout.LayoutParams kbLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+        );
+        rootLayout.addView(keyboardBar, kbLp);
+    }
+
+    private void resetSentinel() {
+        updatingSentinel = true;
+        keyboardInput.setText(SENTINEL);
+        keyboardInput.setSelection(SENTINEL.length());
+        updatingSentinel = false;
+    }
+
+    private void toggleKeyboard() {
+        if (keyboardBar.getVisibility() == View.VISIBLE) {
+            hideKeyboard();
+        } else {
+            keyboardBar.setVisibility(View.VISIBLE);
+            resetSentinel();
+            keyboardInput.requestFocus();
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.showSoftInput(keyboardInput, InputMethodManager.SHOW_IMPLICIT);
+            }
+        }
+    }
+
+    private void hideKeyboard() {
+        keyboardBar.setVisibility(View.GONE);
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.hideSoftInputFromWindow(keyboardInput.getWindowToken(), 0);
+        }
+        enterImmersive();
+    }
+
+    private Button makeToolBtn(String label, String bgHex, View.OnClickListener click) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        b.setBackgroundColor(Color.parseColor(bgHex));
+        b.setPadding(dp(8), dp(2), dp(8), dp(2));
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setOnClickListener(click);
+        return b;
+    }
+
+    private Button makeKeyBtn(String label, final MessageOuterClass.ControlKey key) {
+        return makeToolBtn(label, "#263238", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (session != null) {
+                    session.sendControlKeyTap(key, consumeModifiers());
+                }
+            }
+        });
+    }
+
+    private LinearLayout.LayoutParams btnParams(int leftMarginDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(32)
+        );
+        if (leftMarginDp > 0) {
+            lp.leftMargin = dp(leftMarginDp);
+        }
+        return lp;
+    }
+
+    private void updateModifierButtons() {
+        ctrlBtn.setBackgroundColor(Color.parseColor(stickyCtrl ? "#EF6C00" : "#37474F"));
+        altBtn.setBackgroundColor(Color.parseColor(stickyAlt ? "#EF6C00" : "#37474F"));
+    }
+
+    private List<MessageOuterClass.ControlKey> consumeModifiers() {
+        List<MessageOuterClass.ControlKey> mods = new ArrayList<MessageOuterClass.ControlKey>();
+        if (stickyCtrl) mods.add(MessageOuterClass.ControlKey.Control);
+        if (stickyAlt) mods.add(MessageOuterClass.ControlKey.Alt);
+        if (!mods.isEmpty()) {
+            stickyCtrl = false;
+            stickyAlt = false;
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    updateModifierButtons();
+                }
+            });
+        }
+        return mods;
+    }
+
+    private boolean handleSurfaceTouch(MotionEvent event) {
+        if (session == null) return false;
+        int action = event.getActionMasked();
+        int count = event.getPointerCount();
+
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+                downX = event.getX();
+                downY = event.getY();
+                lastX = downX;
+                lastY = downY;
+                maxPointers = 1;
+                isDragging = false;
+                isLeftDown = false;
+                longPressTriggered = false;
+                twoFingerMoved = false;
+                scrollAccumX = 0f;
+                scrollAccumY = 0f;
+                mainHandler.removeCallbacks(longPressRunnable);
+                mainHandler.postDelayed(longPressRunnable, LONG_PRESS_MS);
+                return true;
+
+            case MotionEvent.ACTION_POINTER_DOWN:
+                maxPointers = Math.max(maxPointers, count);
+                mainHandler.removeCallbacks(longPressRunnable);
+                if (isLeftDown) {
+                    session.sendMouseButton(InputProtocol.MOUSE_BUTTON_LEFT, false, cursorX, cursorY, null);
+                    isLeftDown = false;
+                }
+                if (count >= 2) {
+                    twoFingerLastX = (event.getX(0) + event.getX(1)) * 0.5f;
+                    twoFingerLastY = (event.getY(0) + event.getY(1)) * 0.5f;
+                    twoFingerMoved = false;
+                }
+                return true;
+
+            case MotionEvent.ACTION_MOVE:
+                if (count >= 2) {
+                    float cx = (event.getX(0) + event.getX(1)) * 0.5f;
+                    float cy = (event.getY(0) + event.getY(1)) * 0.5f;
+                    float dx = cx - twoFingerLastX;
+                    float dy = cy - twoFingerLastY;
+                    twoFingerLastX = cx;
+                    twoFingerLastY = cy;
+                    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+                        twoFingerMoved = true;
+                    }
+                    scrollAccumX += dx;
+                    scrollAccumY += dy;
+                    float step = dp(24);
+                    int wheelY = (int) (scrollAccumY / step);
+                    int wheelX = (int) (scrollAccumX / step);
+                    if (wheelY != 0 || wheelX != 0) {
+                        scrollAccumY -= wheelY * step;
+                        scrollAccumX -= wheelX * step;
+                        // Positive y scrolls up on Windows (natural tablet scroll direction)
+                        session.sendMouseWheel(wheelX, wheelY);
+                    }
+                    return true;
+                }
+
+                if (maxPointers > 1) {
+                    return true;
+                }
+
+                float x = event.getX();
+                float y = event.getY();
+                float distFromDown = (float) Math.hypot(x - downX, y - downY);
+                if (!isDragging && distFromDown > touchSlopPx) {
+                    isDragging = true;
+                    mainHandler.removeCallbacks(longPressRunnable);
+                    if (!trackpadMode && !longPressTriggered) {
+                        int[] startCoord = mapTouch(downX, downY);
+                        cursorX = startCoord[0];
+                        cursorY = startCoord[1];
+                        session.sendMouseMove(cursorX, cursorY);
+                        session.sendMouseButton(InputProtocol.MOUSE_BUTTON_LEFT, true, cursorX, cursorY, consumeModifiers());
+                        isLeftDown = true;
+                    }
+                }
+
+                if (isDragging || (trackpadMode && isLeftDown)) {
+                    long now = System.currentTimeMillis();
+                    if (now - lastMoveSentMs >= MOVE_THROTTLE_MS) {
+                        lastMoveSentMs = now;
+                        if (trackpadMode) {
+                            float scaleX = (float) remoteWidth / Math.max(1, surfaceView.getWidth()) * 1.35f;
+                            float scaleY = (float) remoteHeight / Math.max(1, surfaceView.getHeight()) * 1.35f;
+                            cursorX = clamp(cursorX + Math.round((x - lastX) * scaleX),
+                                    displayOffsetX, displayOffsetX + remoteWidth - 1);
+                            cursorY = clamp(cursorY + Math.round((y - lastY) * scaleY),
+                                    displayOffsetY, displayOffsetY + remoteHeight - 1);
+                            session.sendMouseMove(cursorX, cursorY);
+                        } else {
+                            int[] rc = mapTouch(x, y);
+                            cursorX = rc[0];
+                            cursorY = rc[1];
+                            session.sendMouseMove(cursorX, cursorY);
+                        }
+                        lastX = x;
+                        lastY = y;
+                    }
+                }
+                return true;
+
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                mainHandler.removeCallbacks(longPressRunnable);
+                if (action == MotionEvent.ACTION_CANCEL) {
+                    if (isLeftDown) {
+                        session.sendMouseButton(InputProtocol.MOUSE_BUTTON_LEFT, false, cursorX, cursorY, null);
+                        isLeftDown = false;
+                    }
+                    return true;
+                }
+
+                if (maxPointers >= 2) {
+                    if (!twoFingerMoved) {
+                        int[] rc = trackpadMode ? new int[]{cursorX, cursorY} : mapTouch(downX, downY);
+                        session.sendMouseClick(InputProtocol.MOUSE_BUTTON_RIGHT, rc[0], rc[1], consumeModifiers());
+                    }
+                    return true;
+                }
+
+                if (isLeftDown) {
+                    int[] rc = trackpadMode ? new int[]{cursorX, cursorY} : mapTouch(event.getX(), event.getY());
+                    cursorX = rc[0];
+                    cursorY = rc[1];
+                    session.sendMouseMove(cursorX, cursorY);
+                    session.sendMouseButton(InputProtocol.MOUSE_BUTTON_LEFT, false, cursorX, cursorY, null);
+                    isLeftDown = false;
+                } else if (!isDragging && !longPressTriggered) {
+                    int btn = nextTapRightClick ? InputProtocol.MOUSE_BUTTON_RIGHT : InputProtocol.MOUSE_BUTTON_LEFT;
+                    if (nextTapRightClick) {
+                        nextTapRightClick = false;
+                        rightClickBtn.setBackgroundColor(Color.parseColor("#455A64"));
+                    }
+                    int[] rc = trackpadMode ? new int[]{cursorX, cursorY} : mapTouch(event.getX(), event.getY());
+                    cursorX = rc[0];
+                    cursorY = rc[1];
+                    session.sendMouseClick(btn, cursorX, cursorY, consumeModifiers());
+                }
+                return true;
+        }
+        return false;
+    }
+
+    private int[] mapTouch(float tx, float ty) {
+        return InputProtocol.mapSurfaceToRemote(
+                tx, ty,
+                surfaceView.getWidth(), surfaceView.getHeight(),
+                displayOffsetX, displayOffsetY,
+                remoteWidth, remoteHeight
+        );
+    }
+
+    private static int clamp(int v, int min, int max) {
+        return Math.max(min, Math.min(max, v));
+    }
+
+    private void showBriefHud(final String note) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                hudText.setText(peerName + " | " + note);
+            }
+        });
+    }
+
     private void enterImmersive() {
         getWindow().getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_LAYOUT_STABLE
@@ -167,7 +736,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {
+        if (hasFocus && keyboardBar.getVisibility() != View.VISIBLE) {
             enterImmersive();
         }
     }
@@ -225,22 +794,30 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     }
 
     @Override
-    public void onConnected(final String peerName, final int width, final int height) {
+    public void onConnected(final String peerName, final int dx, final int dy,
+                            final int width, final int height, final int displayCount) {
         this.peerName = peerName;
+        this.displayOffsetX = dx;
+        this.displayOffsetY = dy;
         this.remoteWidth = width;
         this.remoteHeight = height;
+        this.cursorX = dx + width / 2;
+        this.cursorY = dy + height / 2;
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 overlayStatus.setText("Conectado a " + peerName + " (" + width + "x" + height + "). Esperando video...");
                 hudText.setText(peerName + " | " + width + "x" + height);
+                monitorBtn.setVisibility(displayCount > 1 ? View.VISIBLE : View.GONE);
                 applyAspectFit();
             }
         });
     }
 
     @Override
-    public void onResolutionChanged(final int width, final int height) {
+    public void onResolutionChanged(final int dx, final int dy, final int width, final int height) {
+        this.displayOffsetX = dx;
+        this.displayOffsetY = dy;
         this.remoteWidth = width;
         this.remoteHeight = height;
         runOnUiThread(new Runnable() {
@@ -286,7 +863,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
                 overlayStatus.setVisibility(View.GONE);
                 String rtt = lastRttMs > 0 ? " | " + lastRttMs + "ms" : "";
                 hudText.setText(peerName + " | " + codecLabel + " " + width + "x" + height
-                        + " | " + fps + " fps" + rtt);
+                        + " | " + fps + "fps" + rtt);
             }
         });
     }
@@ -305,6 +882,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        mainHandler.removeCallbacks(longPressRunnable);
         if (session != null) {
             session.stop();
         }

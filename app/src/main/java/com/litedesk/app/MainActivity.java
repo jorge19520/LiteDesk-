@@ -14,6 +14,7 @@ import android.util.TypedValue;
 import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -27,8 +28,7 @@ import hbb.MessageOuterClass;
 import hbb.Rendezvous;
 
 /**
- * LiteDesk v0.2 (Phase 2 + Phase 3 MVP):
- * Direct IP connection + hardware MediaCodec H.264/VP8/VP9 live desktop viewer.
+ * LiteDesk v0.3 (Phase 4 - Full Interactive Remote Control for Android 4.4.2 / API 19).
  */
 public class MainActivity extends Activity {
 
@@ -36,6 +36,7 @@ public class MainActivity extends Activity {
 
     private EditText hostInput;
     private EditText passwordInput;
+    private CheckBox rememberPwCheck;
     private Spinner qualitySpinner;
     private Spinner codecSpinner;
     private TextView logView;
@@ -57,17 +58,17 @@ public class MainActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("LiteDesk v0.2 (Fase 2 + 3 MVP)");
+        title.setText("LiteDesk v0.3 (Control Completo)");
         title.setTextColor(Color.parseColor("#4FC3F7"));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Visor RustDesk acelerado por hardware para Android 4.4.2 (API 19)");
+        subtitle.setText("Cliente ligero RustDesk (H.264/VP8 + Mouse + Teclado) para Android 4.4.2");
         subtitle.setTextColor(Color.parseColor("#B0BEC5"));
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        subtitle.setPadding(0, dp(4), 0, dp(16));
+        subtitle.setPadding(0, dp(4), 0, dp(14));
         root.addView(subtitle);
 
         // Host input
@@ -80,13 +81,25 @@ public class MainActivity extends Activity {
         root.addView(hostInput, inputParams());
 
         // Password input
-        root.addView(makeLabel("Contrasena de RustDesk (vacio = aceptar clic en PC):"));
+        root.addView(makeLabel("Contrasena de RustDesk:"));
+        boolean savedRemember = prefs.getBoolean("remember_pw", false);
         passwordInput = makeInput(
-                "",
-                "Opcional: contrasena temporal o fija de RustDesk",
+                savedRemember ? prefs.getString("last_pw", "") : "",
+                "Contrasena temporal o fija de RustDesk",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
         );
         root.addView(passwordInput, inputParams());
+
+        rememberPwCheck = new CheckBox(this);
+        rememberPwCheck.setText("Recordar contrasena en esta tablet");
+        rememberPwCheck.setTextColor(Color.parseColor("#CFD8DC"));
+        rememberPwCheck.setChecked(savedRemember);
+        LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        cbLp.bottomMargin = dp(10);
+        root.addView(rememberPwCheck, cbLp);
 
         // Quality & Codec row
         LinearLayout optRow = new LinearLayout(this);
@@ -124,7 +137,7 @@ public class MainActivity extends Activity {
 
         // Primary Connect button
         Button connectBtn = new Button(this);
-        connectBtn.setText("CONECTAR Y VER PANTALLA DEL PC");
+        connectBtn.setText("CONECTAR Y CONTROLAR PC");
         connectBtn.setBackgroundColor(Color.parseColor("#00897B"));
         connectBtn.setTextColor(Color.WHITE);
         connectBtn.setTypeface(Typeface.DEFAULT_BOLD);
@@ -178,7 +191,17 @@ public class MainActivity extends Activity {
             appendLog("ERROR: Escribe la IP de tu PC.");
             return;
         }
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("last_host", raw).apply();
+        String pw = passwordInput.getText().toString();
+        boolean remember = rememberPwCheck.isChecked();
+        SharedPreferences.Editor ed = getSharedPreferences(PREFS, MODE_PRIVATE).edit();
+        ed.putString("last_host", raw);
+        ed.putBoolean("remember_pw", remember);
+        if (remember) {
+            ed.putString("last_pw", pw);
+        } else {
+            ed.remove("last_pw");
+        }
+        ed.apply();
 
         String host = raw;
         int port = 21118;
@@ -204,7 +227,7 @@ public class MainActivity extends Activity {
         Intent intent = new Intent(this, SessionActivity.class);
         intent.putExtra(SessionActivity.EXTRA_HOST, host);
         intent.putExtra(SessionActivity.EXTRA_PORT, port);
-        intent.putExtra(SessionActivity.EXTRA_PASSWORD, passwordInput.getText().toString());
+        intent.putExtra(SessionActivity.EXTRA_PASSWORD, pw);
         intent.putExtra(SessionActivity.EXTRA_QUALITY, qualityVal);
         intent.putExtra(SessionActivity.EXTRA_CODEC, codecVal);
         startActivity(intent);
@@ -236,29 +259,21 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT
         );
         lp.topMargin = dp(6);
-        lp.bottomMargin = dp(12);
+        lp.bottomMargin = dp(10);
         return lp;
     }
 
     private void runSelfCheck() {
         StringBuilder sb = new StringBuilder();
-        sb.append("=== LiteDesk v0.2 listo ===\n");
-        sb.append("Dispositivo: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
+        sb.append("=== Controles dentro de la sesion ===\n");
+        sb.append(" * Toque corto: clic izquierdo\n");
+        sb.append(" * Mantener presionado: clic derecho\n");
+        sb.append(" * Arrastrar 1 dedo: arrastrar ventanas / seleccionar\n");
+        sb.append(" * 2 dedos: scroll (o toque de 2 dedos = clic derecho)\n");
+        sb.append(" * Boton 'Menu' arriba: Teclado, Modo Mouse, Ctrl/Alt/Esc/Win\n\n");
+        sb.append("Equipo: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
                 .append(" | Android ").append(Build.VERSION.RELEASE)
                 .append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
-        try {
-            MessageOuterClass.Message msg = MessageOuterClass.Message.newBuilder()
-                    .setTestDelay(MessageOuterClass.TestDelay.newBuilder().setTime(1L).build())
-                    .build();
-            Rendezvous.RendezvousMessage rmsg = Rendezvous.RendezvousMessage.newBuilder()
-                    .setTestNatRequest(Rendezvous.TestNatRequest.newBuilder().setSerial(1).build())
-                    .build();
-            sb.append("Protobuf + NaCl OK (Message ")
-                    .append(msg.toByteArray().length).append("B, Rendezvous ")
-                    .append(rmsg.toByteArray().length).append("B)\n");
-        } catch (Throwable t) {
-            sb.append("Error interno: ").append(t.getMessage()).append("\n");
-        }
         sb.append("Decodificadores:\n").append(listVideoDecoders());
         logView.setText(sb.toString());
     }

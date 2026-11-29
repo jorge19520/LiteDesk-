@@ -5,8 +5,12 @@ import com.litedesk.app.crypto.RustDeskCrypto;
 import com.litedesk.app.video.VideoDecoder;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import hbb.MessageOuterClass;
 import hbb.Rendezvous;
@@ -14,17 +18,17 @@ import hbb.Rendezvous;
 /**
  * RustDesk client session controller supporting:
  *  - Direct IP TCP connections (port 21118)
- *  - Encrypted SignedId / PublicKey handshake (kx_version 0 and 1, ready for Phase 5 ID/Relay)
- *  - Hash challenge-response password authentication (or empty password for host click-to-accept)
+ *  - Encrypted SignedId / PublicKey handshake (kx_version 0 and 1)
+ *  - Hash challenge-response password authentication
  *  - Hardware MediaCodec video decoding (H.264, VP8, VP9)
- *  - TestDelay keepalive echo and remote Mouse/Key event sending
+ *  - Strict FIFO MouseEvent, KeyEvent, SwitchDisplay, and TestDelay handling
  */
 public class RustDeskSession {
 
     public interface Listener {
         void onStatus(String status);
-        void onConnected(String peerName, int width, int height);
-        void onResolutionChanged(int width, int height);
+        void onConnected(String peerName, int displayX, int displayY, int width, int height, int displayCount);
+        void onResolutionChanged(int displayX, int displayY, int width, int height);
         void onLatency(long rttMs);
         void onError(String error);
         void onDisconnected(String reason);
@@ -36,8 +40,8 @@ public class RustDeskSession {
         public final String password;
         public final MessageOuterClass.ImageQuality quality;
         public final MessageOuterClass.SupportedDecoding.PreferCodec preferCodec;
-        public final byte[] peerSignPubKeyEd25519; // Optional (for Rendezvous/Relay Phase 5)
-        public final String expectedPeerId;       // Optional (for Rendezvous/Relay Phase 5)
+        public final byte[] peerSignPubKeyEd25519;
+        public final String expectedPeerId;
 
         public Config(
                 String host,
@@ -73,11 +77,14 @@ public class RustDeskSession {
     private final VideoDecoder videoDecoder;
     private final Listener listener;
     private final long sessionId = Math.abs(new Random().nextLong());
+    private final ExecutorService sendExecutor = Executors.newSingleThreadExecutor();
 
     private volatile boolean running = false;
     private volatile FramedStream stream;
     private Thread ioThread;
     private boolean unsupportedCodecReported = false;
+    private int currentDisplay = 0;
+    private int displayCount = 1;
 
     public RustDeskSession(Config config, VideoDecoder videoDecoder, Listener listener) {
         this.config = config;
@@ -103,45 +110,89 @@ public class RustDeskSession {
         if (s != null) {
             s.close();
         }
+        sendExecutor.shutdownNow();
+    }
+
+    private void enqueueSend(final MessageOuterClass.Message msg) {
+        if (!running || stream == null) return;
+        try {
+            sendExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    FramedStream s = stream;
+                    if (s == null || !running) return;
+                    try {
+                        s.send(msg);
+                    } catch (IOException ignored) {
+                    }
+                }
+            });
+        } catch (Exception ignored) {
+        }
     }
 
     public void requestRefreshVideo() {
-        final FramedStream s = stream;
-        if (s == null || !running) return;
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    MessageOuterClass.Misc misc = MessageOuterClass.Misc.newBuilder()
-                            .setRefreshVideo(true)
-                            .build();
-                    MessageOuterClass.Message msg = MessageOuterClass.Message.newBuilder()
-                            .setMisc(misc)
-                            .build();
-                    s.send(msg);
-                } catch (IOException ignored) {
-                }
-            }
-        }).start();
+        MessageOuterClass.Misc misc = MessageOuterClass.Misc.newBuilder()
+                .setRefreshVideo(true)
+                .build();
+        enqueueSend(MessageOuterClass.Message.newBuilder().setMisc(misc).build());
     }
 
-    public void sendMouseEvent(final int mask, final int x, final int y) {
-        final FramedStream s = stream;
-        if (s == null || !running) return;
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    MessageOuterClass.MouseEvent me = MessageOuterClass.MouseEvent.newBuilder()
-                            .setMask(mask)
-                            .setX(x)
-                            .setY(y)
-                            .build();
-                    s.send(MessageOuterClass.Message.newBuilder().setMouseEvent(me).build());
-                } catch (IOException ignored) {
-                }
-            }
-        }).start();
+    public void switchNextDisplay() {
+        if (displayCount <= 1) return;
+        int next = (currentDisplay + 1) % displayCount;
+        currentDisplay = next;
+        MessageOuterClass.SwitchDisplay sd = MessageOuterClass.SwitchDisplay.newBuilder()
+                .setDisplay(next)
+                .build();
+        MessageOuterClass.Misc misc = MessageOuterClass.Misc.newBuilder()
+                .setSwitchDisplay(sd)
+                .build();
+        enqueueSend(MessageOuterClass.Message.newBuilder().setMisc(misc).build());
+    }
+
+    public void sendMouseMove(int x, int y) {
+        enqueueSend(InputProtocol.buildMouseMove(x, y));
+    }
+
+    public void sendMouseButton(int button, boolean down, int x, int y, List<MessageOuterClass.ControlKey> mods) {
+        enqueueSend(InputProtocol.buildMouseButton(button, down, x, y, copyMods(mods)));
+    }
+
+    public void sendMouseClick(int button, int x, int y, List<MessageOuterClass.ControlKey> mods) {
+        List<MessageOuterClass.ControlKey> m = copyMods(mods);
+        enqueueSend(InputProtocol.buildMouseMove(x, y));
+        enqueueSend(InputProtocol.buildMouseButton(button, true, x, y, m));
+        enqueueSend(InputProtocol.buildMouseButton(button, false, x, y, m));
+    }
+
+    public void sendMouseWheel(int dx, int dy) {
+        enqueueSend(InputProtocol.buildMouseWheel(dx, dy));
+    }
+
+    public void sendText(String text, List<MessageOuterClass.ControlKey> mods) {
+        if (text == null || text.isEmpty()) return;
+        List<MessageOuterClass.ControlKey> m = copyMods(mods);
+        if (!m.isEmpty() && text.length() == 1) {
+            int code = text.charAt(0);
+            enqueueSend(InputProtocol.buildCharKey(code, true, m));
+            enqueueSend(InputProtocol.buildCharKey(code, false, m));
+        } else {
+            enqueueSend(InputProtocol.buildTextSeq(text));
+        }
+    }
+
+    public void sendControlKeyTap(MessageOuterClass.ControlKey key, List<MessageOuterClass.ControlKey> mods) {
+        List<MessageOuterClass.ControlKey> m = copyMods(mods);
+        enqueueSend(InputProtocol.buildControlKey(key, true, m));
+        enqueueSend(InputProtocol.buildControlKey(key, false, m));
+    }
+
+    private static List<MessageOuterClass.ControlKey> copyMods(List<MessageOuterClass.ControlKey> mods) {
+        if (mods == null || mods.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return new ArrayList<MessageOuterClass.ControlKey>(mods);
     }
 
     private void runLoop() {
@@ -192,7 +243,6 @@ public class RustDeskSession {
                         break;
 
                     default:
-                        // Ignore cursor/audio/clipboard messages in Phase 3 MVP
                         break;
                 }
             }
@@ -248,7 +298,6 @@ public class RustDeskSession {
                 }
             }
         }
-        // Fallback for direct IP without pre-shared rendezvous key
         conn.send(MessageOuterClass.Message.newBuilder()
                 .setPublicKey(MessageOuterClass.PublicKey.getDefaultInstance())
                 .build());
@@ -256,7 +305,7 @@ public class RustDeskSession {
 
     private void handleHash(FramedStream conn, MessageOuterClass.Hash hash) throws IOException {
         notifyStatus(config.password.isEmpty()
-                ? "Enviando solicitud (acepta en la pantalla de tu PC)..."
+                ? "Solicitando acceso al PC..."
                 : "Autenticando con contrasena...");
 
         byte[] pwHash = RustDeskCrypto.hashPassword(config.password, hash.getSalt(), hash.getChallenge());
@@ -310,11 +359,13 @@ public class RustDeskSession {
         }
         if (resp.hasPeerInfo()) {
             MessageOuterClass.PeerInfo pi = resp.getPeerInfo();
-            int w = 1280;
-            int h = 720;
+            int dx = 0, dy = 0, w = 1280, h = 720;
+            displayCount = Math.max(1, pi.getDisplaysCount());
             if (pi.getDisplaysCount() > 0) {
-                int idx = Math.max(0, Math.min(pi.getCurrentDisplay(), pi.getDisplaysCount() - 1));
-                MessageOuterClass.DisplayInfo di = pi.getDisplays(idx);
+                currentDisplay = Math.max(0, Math.min(pi.getCurrentDisplay(), pi.getDisplaysCount() - 1));
+                MessageOuterClass.DisplayInfo di = pi.getDisplays(currentDisplay);
+                dx = di.getX();
+                dy = di.getY();
                 if (di.getWidth() > 0 && di.getHeight() > 0) {
                     w = di.getWidth();
                     h = di.getHeight();
@@ -323,7 +374,7 @@ public class RustDeskSession {
             videoDecoder.setRemoteSize(w, h);
             String peerName = !pi.getHostname().isEmpty() ? pi.getHostname() : config.host;
             if (listener != null) {
-                listener.onConnected(peerName, w, h);
+                listener.onConnected(peerName, dx, dy, w, h, displayCount);
             }
             requestRefreshVideo();
         }
@@ -360,7 +411,7 @@ public class RustDeskSession {
 
     private void handleTestDelay(FramedStream conn, MessageOuterClass.TestDelay td) throws IOException {
         if (!td.getFromClient()) {
-            conn.send(MessageOuterClass.Message.newBuilder().setTestDelay(td).build());
+            enqueueSend(MessageOuterClass.Message.newBuilder().setTestDelay(td).build());
             if (td.getLastDelay() > 0 && listener != null) {
                 listener.onLatency(td.getLastDelay());
             }
@@ -376,7 +427,7 @@ public class RustDeskSession {
             if (sd.getWidth() > 0 && sd.getHeight() > 0) {
                 videoDecoder.setRemoteSize(sd.getWidth(), sd.getHeight());
                 if (listener != null) {
-                    listener.onResolutionChanged(sd.getWidth(), sd.getHeight());
+                    listener.onResolutionChanged(sd.getX(), sd.getY(), sd.getWidth(), sd.getHeight());
                 }
             }
         }

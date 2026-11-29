@@ -138,6 +138,32 @@ public class ProtocolAndCryptoTest {
         assertEquals(0x65, nals.get(2)[4] & 0xFF);
     }
 
+    @Test
+    public void testInputProtocolMasksAndMapping() {
+        assertEquals(9, com.litedesk.app.protocol.InputProtocol.mouseMask(
+                com.litedesk.app.protocol.InputProtocol.MOUSE_BUTTON_LEFT,
+                com.litedesk.app.protocol.InputProtocol.MOUSE_TYPE_DOWN));
+        assertEquals(10, com.litedesk.app.protocol.InputProtocol.mouseMask(
+                com.litedesk.app.protocol.InputProtocol.MOUSE_BUTTON_LEFT,
+                com.litedesk.app.protocol.InputProtocol.MOUSE_TYPE_UP));
+        assertEquals(17, com.litedesk.app.protocol.InputProtocol.mouseMask(
+                com.litedesk.app.protocol.InputProtocol.MOUSE_BUTTON_RIGHT,
+                com.litedesk.app.protocol.InputProtocol.MOUSE_TYPE_DOWN));
+        assertEquals(18, com.litedesk.app.protocol.InputProtocol.mouseMask(
+                com.litedesk.app.protocol.InputProtocol.MOUSE_BUTTON_RIGHT,
+                com.litedesk.app.protocol.InputProtocol.MOUSE_TYPE_UP));
+
+        int[] center = com.litedesk.app.protocol.InputProtocol.mapSurfaceToRemote(
+                640f, 360f, 1280, 720, 100, 50, 1366, 768);
+        assertEquals(100 + 683, center[0]);
+        assertEquals(50 + 384, center[1]);
+
+        MessageOuterClass.Message seq = com.litedesk.app.protocol.InputProtocol.buildTextSeq("hola ñ");
+        assertTrue(seq.hasKeyEvent());
+        assertEquals("hola ñ", seq.getKeyEvent().getSeq());
+        assertEquals(MessageOuterClass.KeyboardMode.Legacy, seq.getKeyEvent().getMode());
+    }
+
     private static byte[] hexToBytes(String s) {
         int n = s.length() / 2;
         byte[] out = new byte[n];
