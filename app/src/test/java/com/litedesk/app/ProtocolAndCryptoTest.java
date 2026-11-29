@@ -221,6 +221,14 @@ public class ProtocolAndCryptoTest {
         assertEquals(MessageOuterClass.Message.UnionCase.CURSOR_POSITION, parsed.getUnionCase());
         assertEquals(420, parsed.getCursorPosition().getX());
         assertEquals(315, parsed.getCursorPosition().getY());
+
+        // Verify PC-faithful cursor scale factor
+        assertEquals(1280f / 1366f,
+                com.litedesk.app.video.CursorOverlayView.computeCursorScale(1280, 720, 1366, 768),
+                0.005f);
+        assertEquals(0.55f,
+                com.litedesk.app.video.CursorOverlayView.computeCursorScale(640, 360, 3840, 2160),
+                0.001f);
     }
 
     private static byte[] hexToBytes(String s) {

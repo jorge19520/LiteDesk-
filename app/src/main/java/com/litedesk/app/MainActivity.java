@@ -65,7 +65,7 @@ public class MainActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("LiteDesk v0.5 (Video + Audio + Cursor)");
+        title.setText("LiteDesk v0.5.1 (Video + Audio + Cursor)");
         title.setTextColor(Color.parseColor("#4FC3F7"));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -328,7 +328,7 @@ public class MainActivity extends Activity {
 
     private void runSelfCheck() {
         StringBuilder sb = new StringBuilder();
-        sb.append("=== LiteDesk v0.5 listo ===\n");
+        sb.append("=== LiteDesk v0.5.1 listo ===\n");
         sb.append(" * Red local: escribe IP:21118 (ej. 192.168.100.39:21118)\n");
         sb.append(" * Internet/NAT: escribe tu ID RustDesk de 9 digitos\n");
         sb.append(" * Audio Opus + Puntero PC + Auto-refresco al volver + Portapapeles\n\n");

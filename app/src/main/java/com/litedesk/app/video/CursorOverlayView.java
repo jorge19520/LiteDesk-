@@ -7,7 +7,6 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
-import android.util.TypedValue;
 import android.view.View;
 
 import com.litedesk.app.protocol.InputProtocol;
@@ -84,36 +83,43 @@ public class CursorOverlayView extends View {
         setClickable(false);
         setFocusable(false);
 
-        float s = TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, 1f, context.getResources().getDisplayMetrics());
-        if (s < 0.75f) {
-            s = 1f;
-        }
-
-        // Classic high-visibility Windows pointer arrow, exact hotspot at tip (0, 0)
+        // Faithful Windows 100% DPI arrow geometry in remote PC pixels (~10x16 px),
+        // dynamically scaled in onDraw() by the exact PC-to-tablet video ratio.
         arrowPath.moveTo(0f, 0f);
-        arrowPath.lineTo(0f, 17.5f * s);
-        arrowPath.lineTo(4.2f * s, 13.7f * s);
-        arrowPath.lineTo(7.2f * s, 20.0f * s);
-        arrowPath.lineTo(9.8f * s, 18.8f * s);
-        arrowPath.lineTo(6.9f * s, 12.6f * s);
-        arrowPath.lineTo(12.2f * s, 12.6f * s);
+        arrowPath.lineTo(0f, 13.5f);
+        arrowPath.lineTo(3.1f, 10.6f);
+        arrowPath.lineTo(5.3f, 15.5f);
+        arrowPath.lineTo(7.1f, 14.7f);
+        arrowPath.lineTo(4.9f, 9.8f);
+        arrowPath.lineTo(9.4f, 9.8f);
         arrowPath.close();
 
-        shadowDx = 1.2f * s;
-        shadowDy = 1.5f * s;
+        shadowDx = 0.6f;
+        shadowDy = 0.8f;
 
         shadowPaint.setStyle(Paint.Style.FILL);
-        shadowPaint.setColor(Color.parseColor("#55000000"));
+        shadowPaint.setColor(Color.parseColor("#44000000"));
 
         strokePaint.setStyle(Paint.Style.STROKE);
         strokePaint.setColor(Color.BLACK);
-        strokePaint.setStrokeWidth(2.1f * s);
+        strokePaint.setStrokeWidth(1.15f);
         strokePaint.setStrokeJoin(Paint.Join.ROUND);
         strokePaint.setStrokeCap(Paint.Cap.ROUND);
 
         fillPaint.setStyle(Paint.Style.FILL);
         fillPaint.setColor(Color.WHITE);
+    }
+
+    /**
+     * Computes the cursor scale factor matching the remote desktop's video scaling ratio
+     * on the SurfaceView, clamped to keep the pointer crisp on extreme resolutions.
+     */
+    public static float computeCursorScale(int viewW, int viewH, int remoteW, int remoteH) {
+        if (viewW <= 0 || viewH <= 0 || remoteW <= 0 || remoteH <= 0) {
+            return 1.0f;
+        }
+        float scale = Math.min((float) viewW / (float) remoteW, (float) viewH / (float) remoteH);
+        return Math.max(0.55f, Math.min(1.50f, scale));
     }
 
     public void setDisplayBounds(int displayX, int displayY, int width, int height) {
@@ -220,11 +226,10 @@ public class CursorOverlayView extends View {
             return;
         }
 
+        float scale = computeCursorScale(vw, vh, remoteWidth, remoteHeight);
+
         CursorShape shape = shapeCache.get(activeCursorId);
         if (shape != null && shape.bitmap != null && !shape.bitmap.isRecycled()) {
-            float scaleX = (float) vw / Math.max(1, remoteWidth);
-            float scaleY = (float) vh / Math.max(1, remoteHeight);
-            float scale = Math.max(0.75f, Math.min(2.0f, (scaleX + scaleY) * 0.5f));
             float left = pt[0] - shape.hotX * scale;
             float top = pt[1] - shape.hotY * scale;
             dstRect.set(left, top, left + shape.width * scale, top + shape.height * scale);
@@ -234,6 +239,7 @@ public class CursorOverlayView extends View {
 
         canvas.save();
         canvas.translate(pt[0], pt[1]);
+        canvas.scale(scale, scale);
 
         canvas.save();
         canvas.translate(shadowDx, shadowDy);
