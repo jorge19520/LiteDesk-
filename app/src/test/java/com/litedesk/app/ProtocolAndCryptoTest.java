@@ -1,0 +1,157 @@
+package com.litedesk.app;
+
+import com.iwebpp.crypto.TweetNaclFast;
+import com.litedesk.app.crypto.Blake2b;
+import com.litedesk.app.crypto.RustDeskCrypto;
+import com.litedesk.app.protocol.BytesCodec;
+
+import org.junit.Test;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+
+import hbb.MessageOuterClass;
+
+import static org.junit.Assert.*;
+
+public class ProtocolAndCryptoTest {
+
+    @Test
+    public void testBytesCodecAllHeaderSizes() throws Exception {
+        int[] sizes = {0, 1, 44, 0x3F, 0x40, 0x3FFF, 0x4000, 0x10000};
+        for (int size : sizes) {
+            byte[] payload = new byte[size];
+            for (int i = 0; i < size; i++) {
+                payload[i] = (byte) (i * 31 + 7);
+            }
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            BytesCodec.writeFrame(baos, payload);
+            byte[] wire = baos.toByteArray();
+            if (size <= 0x3F) assertEquals(size + 1, wire.length);
+            else if (size <= 0x3FFF) assertEquals(size + 2, wire.length);
+            else if (size <= 0x3FFFFF) assertEquals(size + 3, wire.length);
+
+            byte[] decoded = BytesCodec.readFrame(new ByteArrayInputStream(wire));
+            assertArrayEquals(payload, decoded);
+        }
+    }
+
+    @Test
+    public void testBytesCodecRealRustDeskHashFrame() throws Exception {
+        // Real 45-byte frame captured from RustDesk PC server port 21118
+        byte[] realWire = hexToBytes(
+                "b04a2a0a2066777373653974336369637a64336b663777776a7a6d766b73387969713561741206686371673970"
+        );
+        byte[] payload = BytesCodec.readFrame(new ByteArrayInputStream(realWire));
+        assertEquals(44, payload.length);
+        MessageOuterClass.Message msg = MessageOuterClass.Message.parseFrom(payload);
+        assertTrue(msg.hasHash());
+        assertEquals("fwsse9t3ciczd3kf7wwjzmvks8yiq5at", msg.getHash().getSalt());
+        assertEquals("hcqg9p", msg.getHash().getChallenge());
+    }
+
+    @Test
+    public void testBlake2bRfc7693Vectors() {
+        // RFC 7693 BLAKE2b-512("abc")
+        Blake2b b = new Blake2b(64, null);
+        b.update("abc".getBytes(StandardCharsets.US_ASCII));
+        assertEquals(
+                "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d1"
+                        + "7d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923",
+                bytesToHex(b.digest())
+        );
+
+        // BLAKE2b-256("") unkeyed
+        Blake2b b2 = new Blake2b(32, null);
+        assertEquals(
+                "0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8",
+                bytesToHex(b2.digest())
+        );
+    }
+
+    @Test
+    public void testKeyExchangeAndStreamCipherV0AndV1() {
+        TweetNaclFast.Box.KeyPair serverKp = TweetNaclFast.Box.keyPair();
+        RustDeskCrypto.KeyExchangeResult kx = RustDeskCrypto.createSymmetricKeyMsg(serverKp.getPublicKey());
+
+        // Server unseals symmetric key
+        TweetNaclFast.Box serverBox = new TweetNaclFast.Box(kx.ourPublicKey, serverKp.getSecretKey());
+        byte[] serverSymKey = serverBox.open(kx.sealedSymmetricKey, new byte[24]);
+        assertNotNull(serverSymKey);
+        assertArrayEquals(kx.symmetricKey, serverSymKey);
+
+        // kx_version = 0
+        RustDeskCrypto.StreamCipher c0 = new RustDeskCrypto.StreamCipher(kx.symmetricKey);
+        RustDeskCrypto.StreamCipher s0 = new RustDeskCrypto.StreamCipher(serverSymKey);
+        byte[] pt = "hello rustdesk v0".getBytes(StandardCharsets.UTF_8);
+        assertArrayEquals(pt, s0.decrypt(c0.encrypt(pt)));
+        assertArrayEquals(pt, c0.decrypt(s0.encrypt(pt)));
+
+        // kx_version = 1 (split directional subkeys)
+        RustDeskCrypto.KxTranscript t = new RustDeskCrypto.KxTranscript(
+                kx.ourPublicKey, serverKp.getPublicKey(), 1, 1
+        );
+        RustDeskCrypto.StreamCipher c1 = RustDeskCrypto.StreamCipher.createNegotiated(kx.symmetricKey, true, t);
+        RustDeskCrypto.StreamCipher s1 = RustDeskCrypto.StreamCipher.createNegotiated(serverSymKey, false, t);
+        byte[] pt1 = "hello rustdesk v1 split".getBytes(StandardCharsets.UTF_8);
+        byte[] ct1 = c1.encrypt(pt1);
+        assertArrayEquals(pt1, s1.decrypt(ct1));
+        byte[] pt2 = "server to client".getBytes(StandardCharsets.UTF_8);
+        assertArrayEquals(pt2, c1.decrypt(s1.encrypt(pt2)));
+
+        // Empty/1-byte keepalive bypass matches tcp.rs
+        byte[] keepalive = new byte[]{0};
+        assertArrayEquals(keepalive, s1.decrypt(keepalive));
+    }
+
+    @Test
+    public void testEd25519VerifyAndPasswordHash() {
+        TweetNaclFast.Signature.KeyPair kp = TweetNaclFast.Signature.keyPair();
+        byte[] msg = "signed-id-pk".getBytes(StandardCharsets.UTF_8);
+        byte[] signed = new TweetNaclFast.Signature(null, kp.getSecretKey()).sign(msg);
+        byte[] opened = RustDeskCrypto.verifySigned(signed, kp.getPublicKey());
+        assertArrayEquals(msg, opened);
+
+        // Tampered byte must fail
+        byte[] tampered = Arrays.copyOf(signed, signed.length);
+        tampered[0] ^= 0x01;
+        assertNull(RustDeskCrypto.verifySigned(tampered, kp.getPublicKey()));
+
+        byte[] pwHash = RustDeskCrypto.hashPassword("secret", "salt123", "chal456");
+        assertEquals(32, pwHash.length);
+        assertEquals(0, RustDeskCrypto.hashPassword("", "salt123", "chal456").length);
+    }
+
+    @Test
+    public void testSplitAnnexBNals() {
+        byte[] stream = new byte[]{
+                0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e,
+                0, 0, 0, 1, 0x68, (byte) 0xce, 0x3c, (byte) 0x80,
+                0, 0, 0, 1, 0x65, (byte) 0x88, (byte) 0x84
+        };
+        java.util.List<byte[]> nals = com.litedesk.app.video.VideoDecoder.splitAnnexBNals(stream);
+        assertEquals(3, nals.size());
+        assertEquals(0x67, nals.get(0)[4] & 0xFF);
+        assertEquals(0x68, nals.get(1)[4] & 0xFF);
+        assertEquals(0x65, nals.get(2)[4] & 0xFF);
+    }
+
+    private static byte[] hexToBytes(String s) {
+        int n = s.length() / 2;
+        byte[] out = new byte[n];
+        for (int i = 0; i < n; i++) {
+            out[i] = (byte) Integer.parseInt(s.substring(2 * i, 2 * i + 2), 16);
+        }
+        return out;
+    }
+
+    private static String bytesToHex(byte[] b) {
+        StringBuilder sb = new StringBuilder(b.length * 2);
+        for (byte x : b) {
+            sb.append(String.format("%02x", x & 0xFF));
+        }
+        return sb.toString();
+    }
+}

@@ -92,29 +92,29 @@ Como funcionara LiteDesk (APK ultraligero de ~2 a 4 MB):
         generar automaticamente las clases Java del protocolo RustDesk.
 [*] 1.4 Crear workflow .github/workflows/build.yml para compilar automaticamente
         el APK en GitHub Actions (ubuntu-latest) y subirlo como Artifact.
-[ ] 1.5 Vincular con tu repositorio en GitHub, subir la estructura inicial y
+[*] 1.5 Vincular con tu repositorio en GitHub, subir la estructura inicial y
         verificar el primer APK "Hola LiteDesk" compilado en GitHub e instalado
         en tu tablet M1092R-1.
 
 === FASE 2: NUCLEO DE RED, FRAMING Y CRIPTOGRAFIA RUSTDESK ===
-[ ] 2.1 Implementar BytesCodec.java (framing variable de 1 a 4 bytes igual a
+[*] 2.1 Implementar BytesCodec.java (framing variable de 1 a 4 bytes igual a
         hbb_common/src/bytes_codec.rs) con pruebas unitarias JUnit.
-[ ] 2.2 Implementar criptografia NaCl en Java puro (TweetNaCl: crypto_box,
+[*] 2.2 Implementar criptografia NaCl en Java puro (TweetNaCl: crypto_box,
         crypto_secretbox, Ed25519, BLAKE2b para kx_version 0 y 1, SHA-256)
         con pruebas unitarias validadas contra el algoritmo real de tcp.rs.
-[ ] 2.3 Implementar FramedStream.java (socket TCP con TCP_NODELAY, cifrado y
+[*] 2.3 Implementar FramedStream.java (socket TCP con TCP_NODELAY, cifrado y
         descifrado de paquetes protobuf, keepalive / TestDelay).
-[ ] 2.4 Implementar handshake de autenticacion completo:
+[*] 2.4 Implementar handshake de autenticacion completo:
         SignedId -> PublicKey (intercambio de clave) -> Hash (salt + challenge)
         -> LoginRequest (con OptionMessage) -> LoginResponse (PeerInfo/pantallas).
 
 === FASE 3: HITO 1 (MVP) - CONEXION DIRECTA LAN + VIDEO POR HARDWARE ===
-[ ] 3.1 Implementar negociacion de codec en OptionMessage / SupportedDecoding
+[*] 3.1 Implementar negociacion de codec en OptionMessage / SupportedDecoding
         (priorizar H.264 y VP8, desactivar audio en MVP, ajustar bitrate/FPS).
-[ ] 3.2 Implementar VideoDecoder.java sobre android.media.MediaCodec (video/avc
+[*] 3.2 Implementar VideoDecoder.java sobre android.media.MediaCodec (video/avc
         con OMX.rk.video_decoder.avc y respaldo video/x-vnd.on2.vp8) dibujando
         directo en un SurfaceView a pantalla completa.
-[ ] 3.3 Procesar VideoFrame (h264s / vp8s), keyframes (SPS/PPS + IDR), cambios
+[*] 3.3 Procesar VideoFrame (h264s / vp8s), keyframes (SPS/PPS + IDR), cambios
         de tamano, solicitud de refresh_video y confirmacion video_received.
 [ ] 3.4 Compilar en GitHub Actions, transferir el APK a la tablet por SSH/SCP y
         probar en vivo viendo el escritorio de tu PC por IP directa (puerto 21118).

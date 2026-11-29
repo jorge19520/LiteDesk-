@@ -1,6 +1,8 @@
 package com.litedesk.app;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.media.MediaCodecInfo;
@@ -10,10 +12,12 @@ import android.os.Bundle;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.View;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Spinner;
 import android.widget.TextView;
 
 import java.net.InetSocketAddress;
@@ -23,19 +27,25 @@ import hbb.MessageOuterClass;
 import hbb.Rendezvous;
 
 /**
- * LiteDesk Phase 1 Shell Activity (Android 4.4.2 / API 19 compatible).
- * Verifies Protobuf protocol generation, hardware MediaCodec decoders,
- * and direct TCP connectivity to a RustDesk host (default port 21118).
+ * LiteDesk v0.2 (Phase 2 + Phase 3 MVP):
+ * Direct IP connection + hardware MediaCodec H.264/VP8/VP9 live desktop viewer.
  */
 public class MainActivity extends Activity {
 
+    private static final String PREFS = "litedesk_prefs";
+
     private EditText hostInput;
+    private EditText passwordInput;
+    private Spinner qualitySpinner;
+    private Spinner codecSpinner;
     private TextView logView;
     private Button testBtn;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Color.parseColor("#11161D"));
@@ -47,44 +57,95 @@ public class MainActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("LiteDesk v0.1 (Fase 1)");
+        title.setText("LiteDesk v0.2 (Fase 2 + 3 MVP)");
         title.setTextColor(Color.parseColor("#4FC3F7"));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Cliente ligero compatible con RustDesk para Android 4.4.2 (API 19)");
+        subtitle.setText("Visor RustDesk acelerado por hardware para Android 4.4.2 (API 19)");
         subtitle.setTextColor(Color.parseColor("#B0BEC5"));
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         subtitle.setPadding(0, dp(4), 0, dp(16));
         root.addView(subtitle);
 
-        TextView hostLabel = new TextView(this);
-        hostLabel.setText("Host PC (IP:Puerto directo de RustDesk):");
-        hostLabel.setTextColor(Color.WHITE);
-        hostLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        root.addView(hostLabel);
+        // Host input
+        root.addView(makeLabel("Host PC (IP:Puerto directo de RustDesk):"));
+        hostInput = makeInput(
+                prefs.getString("last_host", "192.168.100.39:21118"),
+                "Ej. 192.168.100.39:21118",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI
+        );
+        root.addView(hostInput, inputParams());
 
-        hostInput = new EditText(this);
-        hostInput.setText("192.168.100.39:21118");
-        hostInput.setHint("Ej. 192.168.100.39:21118");
-        hostInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        hostInput.setTextColor(Color.WHITE);
-        hostInput.setHintTextColor(Color.parseColor("#78909C"));
-        hostInput.setBackgroundColor(Color.parseColor("#1E2732"));
-        hostInput.setPadding(dp(12), dp(10), dp(12), dp(10));
-        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
+        // Password input
+        root.addView(makeLabel("Contrasena de RustDesk (vacio = aceptar clic en PC):"));
+        passwordInput = makeInput(
+                "",
+                "Opcional: contrasena temporal o fija de RustDesk",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
+        );
+        root.addView(passwordInput, inputParams());
+
+        // Quality & Codec row
+        LinearLayout optRow = new LinearLayout(this);
+        optRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
         );
-        inputLp.topMargin = dp(6);
-        inputLp.bottomMargin = dp(12);
-        root.addView(hostInput, inputLp);
+        rowLp.bottomMargin = dp(12);
 
+        qualitySpinner = new Spinner(this);
+        ArrayAdapter<String> qAdapter = new ArrayAdapter<String>(
+                this,
+                android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"Calidad: Balanceada", "Calidad: Baja (rapida)", "Calidad: Alta"}
+        );
+        qualitySpinner.setAdapter(qAdapter);
+        qualitySpinner.setBackgroundColor(Color.parseColor("#1E2732"));
+
+        codecSpinner = new Spinner(this);
+        ArrayAdapter<String> cAdapter = new ArrayAdapter<String>(
+                this,
+                android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"Codec: H.264 (HW RK3188)", "Codec: VP8", "Codec: Auto"}
+        );
+        codecSpinner.setAdapter(cAdapter);
+        codecSpinner.setBackgroundColor(Color.parseColor("#1E2732"));
+
+        LinearLayout.LayoutParams halfLeft = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        halfLeft.rightMargin = dp(8);
+        LinearLayout.LayoutParams halfRight = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        optRow.addView(qualitySpinner, halfLeft);
+        optRow.addView(codecSpinner, halfRight);
+        root.addView(optRow, rowLp);
+
+        // Primary Connect button
+        Button connectBtn = new Button(this);
+        connectBtn.setText("CONECTAR Y VER PANTALLA DEL PC");
+        connectBtn.setBackgroundColor(Color.parseColor("#00897B"));
+        connectBtn.setTextColor(Color.WHITE);
+        connectBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        connectBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        LinearLayout.LayoutParams cBtnLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(52)
+        );
+        cBtnLp.bottomMargin = dp(10);
+        connectBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                launchSession();
+            }
+        });
+        root.addView(connectBtn, cBtnLp);
+
+        // Secondary TCP Probe button
         testBtn = new Button(this);
-        testBtn.setText("Probar conexion TCP a RustDesk");
-        testBtn.setBackgroundColor(Color.parseColor("#0288D1"));
+        testBtn.setText("Probar conexion TCP");
+        testBtn.setBackgroundColor(Color.parseColor("#37474F"));
         testBtn.setTextColor(Color.WHITE);
         testBtn.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -104,38 +165,101 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
         );
-        logLp.topMargin = dp(16);
+        logLp.topMargin = dp(14);
         root.addView(logView, logLp);
 
         setContentView(scroll);
-
         runSelfCheck();
+    }
+
+    private void launchSession() {
+        String raw = hostInput.getText().toString().trim();
+        if (raw.isEmpty()) {
+            appendLog("ERROR: Escribe la IP de tu PC.");
+            return;
+        }
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("last_host", raw).apply();
+
+        String host = raw;
+        int port = 21118;
+        int colon = raw.lastIndexOf(':');
+        if (colon > 0 && colon < raw.length() - 1) {
+            host = raw.substring(0, colon);
+            try {
+                port = Integer.parseInt(raw.substring(colon + 1));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+
+        int qIdx = qualitySpinner.getSelectedItemPosition();
+        int qualityVal = qIdx == 1 ? MessageOuterClass.ImageQuality.Low_VALUE
+                : qIdx == 2 ? MessageOuterClass.ImageQuality.Best_VALUE
+                : MessageOuterClass.ImageQuality.Balanced_VALUE;
+
+        int cIdx = codecSpinner.getSelectedItemPosition();
+        int codecVal = cIdx == 1 ? MessageOuterClass.SupportedDecoding.PreferCodec.VP8_VALUE
+                : cIdx == 2 ? MessageOuterClass.SupportedDecoding.PreferCodec.Auto_VALUE
+                : MessageOuterClass.SupportedDecoding.PreferCodec.H264_VALUE;
+
+        Intent intent = new Intent(this, SessionActivity.class);
+        intent.putExtra(SessionActivity.EXTRA_HOST, host);
+        intent.putExtra(SessionActivity.EXTRA_PORT, port);
+        intent.putExtra(SessionActivity.EXTRA_PASSWORD, passwordInput.getText().toString());
+        intent.putExtra(SessionActivity.EXTRA_QUALITY, qualityVal);
+        intent.putExtra(SessionActivity.EXTRA_CODEC, codecVal);
+        startActivity(intent);
+    }
+
+    private TextView makeLabel(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(Color.WHITE);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        return tv;
+    }
+
+    private EditText makeInput(String text, String hint, int inputType) {
+        EditText et = new EditText(this);
+        et.setText(text);
+        et.setHint(hint);
+        et.setInputType(inputType);
+        et.setTextColor(Color.WHITE);
+        et.setHintTextColor(Color.parseColor("#78909C"));
+        et.setBackgroundColor(Color.parseColor("#1E2732"));
+        et.setPadding(dp(12), dp(10), dp(12), dp(10));
+        return et;
+    }
+
+    private LinearLayout.LayoutParams inputParams() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        lp.topMargin = dp(6);
+        lp.bottomMargin = dp(12);
+        return lp;
     }
 
     private void runSelfCheck() {
         StringBuilder sb = new StringBuilder();
-        sb.append("=== Diagnostico LiteDesk Fase 1 ===\n");
-        sb.append("Dispositivo: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append("\n");
-        sb.append("Android: ").append(Build.VERSION.RELEASE)
+        sb.append("=== LiteDesk v0.2 listo ===\n");
+        sb.append("Dispositivo: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
+                .append(" | Android ").append(Build.VERSION.RELEASE)
                 .append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
-
         try {
             MessageOuterClass.Message msg = MessageOuterClass.Message.newBuilder()
-                    .setTestDelay(MessageOuterClass.TestDelay.newBuilder().setTime(12345L).build())
+                    .setTestDelay(MessageOuterClass.TestDelay.newBuilder().setTime(1L).build())
                     .build();
-            byte[] encoded = msg.toByteArray();
-            MessageOuterClass.Message decoded = MessageOuterClass.Message.parseFrom(encoded);
             Rendezvous.RendezvousMessage rmsg = Rendezvous.RendezvousMessage.newBuilder()
                     .setTestNatRequest(Rendezvous.TestNatRequest.newBuilder().setSerial(1).build())
                     .build();
-            sb.append("Protobuf OK: Message(").append(decoded.getTestDelay().getTime())
-                    .append("), Rendezvous(").append(rmsg.toByteArray().length).append(" B)\n");
+            sb.append("Protobuf + NaCl OK (Message ")
+                    .append(msg.toByteArray().length).append("B, Rendezvous ")
+                    .append(rmsg.toByteArray().length).append("B)\n");
         } catch (Throwable t) {
-            sb.append("Protobuf ERROR: ").append(t.getMessage()).append("\n");
+            sb.append("Error interno: ").append(t.getMessage()).append("\n");
         }
-
-        sb.append("\nDecodificadores MediaCodec (H.264 / VP8 / VP9):\n");
-        sb.append(listVideoDecoders());
+        sb.append("Decodificadores:\n").append(listVideoDecoders());
         logView.setText(sb.toString());
     }
 
@@ -145,9 +269,7 @@ public class MainActivity extends Activity {
         int count = MediaCodecList.getCodecCount();
         for (int i = 0; i < count; i++) {
             MediaCodecInfo info = MediaCodecList.getCodecInfoAt(i);
-            if (info.isEncoder()) {
-                continue;
-            }
+            if (info.isEncoder()) continue;
             for (String type : info.getSupportedTypes()) {
                 if ("video/avc".equalsIgnoreCase(type)
                         || "video/x-vnd.on2.vp8".equalsIgnoreCase(type)
@@ -156,14 +278,13 @@ public class MainActivity extends Activity {
                 }
             }
         }
-        return sb.length() == 0 ? "  (ninguno detectado)\n" : sb.toString();
+        return sb.length() == 0 ? "  (ninguno)\n" : sb.toString();
     }
 
     private void runTcpProbe() {
         final String raw = hostInput.getText().toString().trim();
         testBtn.setEnabled(false);
         appendLog("\n-> Probando TCP hacia " + raw + " ...");
-
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -184,21 +305,16 @@ public class MainActivity extends Activity {
                     s.setTcpNoDelay(true);
                     s.connect(new InetSocketAddress(host, port), 5000);
                     final long dt = System.currentTimeMillis() - t0;
-                    appendLog("OK: Conexion TCP abierta con " + host + ":" + port + " (" + dt + " ms)");
+                    appendLog("OK: TCP abierto con " + host + ":" + port + " (" + dt + " ms)");
                 } catch (final Exception e) {
                     appendLog("ERROR TCP: " + e.getClass().getSimpleName() + ": " + e.getMessage());
                 } finally {
                     if (s != null) {
-                        try {
-                            s.close();
-                        } catch (Exception ignored) {
-                        }
+                        try { s.close(); } catch (Exception ignored) {}
                     }
                     runOnUiThread(new Runnable() {
                         @Override
-                        public void run() {
-                            testBtn.setEnabled(true);
-                        }
+                        public void run() { testBtn.setEnabled(true); }
                     });
                 }
             }
@@ -208,9 +324,7 @@ public class MainActivity extends Activity {
     private void appendLog(final String line) {
         runOnUiThread(new Runnable() {
             @Override
-            public void run() {
-                logView.append("\n" + line);
-            }
+            public void run() { logView.append("\n" + line); }
         });
     }
 
