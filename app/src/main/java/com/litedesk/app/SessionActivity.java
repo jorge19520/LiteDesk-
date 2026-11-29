@@ -1,9 +1,12 @@
 package com.litedesk.app;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.media.AudioManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -27,6 +30,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.litedesk.app.audio.AudioPlayer;
 import com.litedesk.app.protocol.InputProtocol;
 import com.litedesk.app.protocol.RustDeskSession;
 import com.litedesk.app.video.VideoDecoder;
@@ -37,30 +41,20 @@ import java.util.List;
 import hbb.MessageOuterClass;
 
 /**
- * Fullscreen hardware-decoded remote desktop viewer & interactive controller (Phase 4).
- *
- * Gestures:
- *  - Direct Touch mode (default):
- *      * Short tap: left click at exact touched pixel
- *      * Long press (450ms): right click at exact touched pixel
- *      * 1-finger drag: left-button drag (move windows / select text)
- *      * 2-finger drag: scroll wheel
- *      * 2-finger tap: right click
- *  - Trackpad mode ("Mouse" toggle on toolbar):
- *      * 1-finger drag: move cursor without clicking (hover / aim precisely)
- *      * 1-finger tap: left click at cursor
- *      * 1-finger long press + drag: drag with left button held
- *      * 2-finger tap: right click at cursor
- *      * 2-finger drag: scroll wheel
+ * Fullscreen hardware-decoded remote desktop viewer, Opus audio player,
+ * and touch/keyboard controller (Phase 5 + Audio + Clipboard).
  */
 public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         RustDeskSession.Listener, VideoDecoder.StatsListener {
 
-    public static final String EXTRA_HOST = "host";
-    public static final String EXTRA_PORT = "port";
+    public static final String EXTRA_TARGET = "target";
     public static final String EXTRA_PASSWORD = "password";
     public static final String EXTRA_QUALITY = "quality";
     public static final String EXTRA_CODEC = "codec";
+    public static final String EXTRA_AUDIO = "audio";
+    public static final String EXTRA_ID_SERVER = "id_server";
+    public static final String EXTRA_RELAY_SERVER = "relay_server";
+    public static final String EXTRA_SERVER_KEY = "server_key";
 
     private static final long LONG_PRESS_MS = 450;
     private static final long MOVE_THROTTLE_MS = 16;
@@ -73,6 +67,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     private LinearLayout expandedTools;
     private Button toggleMenuBtn;
     private Button modeBtn;
+    private Button audioBtn;
     private Button rightClickBtn;
     private Button ctrlBtn;
     private Button altBtn;
@@ -81,10 +76,12 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     private EditText keyboardInput;
 
     private VideoDecoder videoDecoder;
+    private AudioPlayer audioPlayer;
     private RustDeskSession session;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private String peerName = "";
+    private boolean sessionEncrypted = false;
     private int displayOffsetX = 0;
     private int displayOffsetY = 0;
     private int remoteWidth = 1280;
@@ -98,8 +95,8 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     private boolean stickyCtrl = false;
     private boolean stickyAlt = false;
     private boolean updatingSentinel = false;
+    private boolean audioOn = true;
 
-    // Virtual cursor position (remote coords) used in Trackpad mode
     private int cursorX = 640;
     private int cursorY = 360;
 
@@ -122,13 +119,11 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
             if (isDragging || maxPointers > 1 || session == null) return;
             longPressTriggered = true;
             if (trackpadMode) {
-                // Start left-button drag in trackpad mode
                 isLeftDown = true;
                 session.sendMouseMove(cursorX, cursorY);
                 session.sendMouseButton(InputProtocol.MOUSE_BUTTON_LEFT, true, cursorX, cursorY, consumeModifiers());
                 showBriefHud("Arrastrando...");
             } else {
-                // Direct touch long press -> right click
                 int[] rc = mapTouch(downX, downY);
                 cursorX = rc[0];
                 cursorY = rc[1];
@@ -141,11 +136,13 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         enterImmersive();
 
         touchSlopPx = dp(12);
+        audioOn = getIntent().getBooleanExtra(EXTRA_AUDIO, true);
 
         rootLayout = new FrameLayout(this);
         rootLayout.setBackgroundColor(Color.BLACK);
@@ -165,7 +162,6 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
             }
         });
 
-        // Centered status overlay
         overlayStatus = new TextView(this);
         overlayStatus.setText("Iniciando sesion...");
         overlayStatus.setTextColor(Color.WHITE);
@@ -180,22 +176,26 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
 
         buildFloatingToolbar();
         buildKeyboardBar();
-
         setContentView(rootLayout);
 
-        String host = getIntent().getStringExtra(EXTRA_HOST);
-        int port = getIntent().getIntExtra(EXTRA_PORT, 21118);
+        String target = getIntent().getStringExtra(EXTRA_TARGET);
         String password = getIntent().getStringExtra(EXTRA_PASSWORD);
         int qualityVal = getIntent().getIntExtra(EXTRA_QUALITY, MessageOuterClass.ImageQuality.Balanced_VALUE);
         int codecVal = getIntent().getIntExtra(EXTRA_CODEC, MessageOuterClass.SupportedDecoding.PreferCodec.H264_VALUE);
+        String idServer = getIntent().getStringExtra(EXTRA_ID_SERVER);
+        String relayServer = getIntent().getStringExtra(EXTRA_RELAY_SERVER);
+        String serverKey = getIntent().getStringExtra(EXTRA_SERVER_KEY);
 
         MessageOuterClass.ImageQuality quality = MessageOuterClass.ImageQuality.forNumber(qualityVal);
         MessageOuterClass.SupportedDecoding.PreferCodec prefer =
                 MessageOuterClass.SupportedDecoding.PreferCodec.forNumber(codecVal);
 
         videoDecoder = new VideoDecoder(this);
-        RustDeskSession.Config cfg = new RustDeskSession.Config(host, port, password, quality, prefer);
-        session = new RustDeskSession(cfg, videoDecoder, this);
+        audioPlayer = new AudioPlayer();
+        RustDeskSession.Config cfg = new RustDeskSession.Config(
+                target, password, quality, prefer, audioOn, idServer, relayServer, serverKey
+        );
+        session = new RustDeskSession(cfg, videoDecoder, audioPlayer, this);
     }
 
     private void buildFloatingToolbar() {
@@ -203,7 +203,6 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         topContainer.setOrientation(LinearLayout.VERTICAL);
         topContainer.setGravity(Gravity.RIGHT);
 
-        // Compact always-visible header pill (HUD + Menu toggle)
         LinearLayout headerRow = new LinearLayout(this);
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -226,17 +225,15 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
             }
         });
         headerRow.addView(toggleMenuBtn, btnParams(6));
-
         topContainer.addView(headerRow);
 
-        // Expandable controls panel (2 compact scrollable rows)
         expandedTools = new LinearLayout(this);
         expandedTools.setOrientation(LinearLayout.VERTICAL);
         expandedTools.setBackgroundColor(Color.parseColor("#CC11161D"));
         expandedTools.setPadding(dp(6), dp(6), dp(6), dp(6));
         expandedTools.setVisibility(View.GONE);
 
-        // Row 1: Main session actions
+        // Row 1: Core session controls
         HorizontalScrollView scroll1 = new HorizontalScrollView(this);
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
@@ -248,6 +245,21 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
                 toggleKeyboard();
             }
         }), btnParams(0));
+
+        audioBtn = makeToolBtn(audioOn ? "Audio: ON" : "Audio: OFF",
+                audioOn ? "#2E7D32" : "#546E7A",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        audioOn = !audioOn;
+                        if (session != null) {
+                            session.setAudioEnabled(audioOn);
+                        }
+                        audioBtn.setText(audioOn ? "Audio: ON" : "Audio: OFF");
+                        audioBtn.setBackgroundColor(Color.parseColor(audioOn ? "#2E7D32" : "#546E7A"));
+                    }
+                });
+        row1.addView(audioBtn, btnParams(6));
 
         modeBtn = makeToolBtn("Modo: Tactil", "#1565C0", new View.OnClickListener() {
             @Override
@@ -274,6 +286,13 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         });
         row1.addView(rightClickBtn, btnParams(6));
 
+        row1.addView(makeToolBtn("Pegar PC", "#455A64", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sendTabletClipboardToPc();
+            }
+        }), btnParams(6));
+
         monitorBtn = makeToolBtn("Monitor", "#37474F", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -299,7 +318,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
 
         expandedTools.addView(scroll1);
 
-        // Row 2: Special PC keys + sticky modifiers
+        // Row 2: Quick PC keys + sticky modifiers
         HorizontalScrollView scroll2 = new HorizontalScrollView(this);
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
@@ -354,6 +373,23 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         rootLayout.addView(topContainer, topLp);
     }
 
+    private void sendTabletClipboardToPc() {
+        if (session == null) return;
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null && cm.hasPrimaryClip()) {
+            ClipData clip = cm.getPrimaryClip();
+            if (clip != null && clip.getItemCount() > 0) {
+                CharSequence cs = clip.getItemAt(0).coerceToText(this);
+                if (cs != null && cs.length() > 0) {
+                    session.sendClipboardText(cs.toString());
+                    showBriefHud("Portapapeles enviado");
+                    return;
+                }
+            }
+        }
+        showBriefHud("Portapapeles vacio");
+    }
+
     private void buildKeyboardBar() {
         keyboardBar = new LinearLayout(this);
         keyboardBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -387,7 +423,6 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
                 if (updatingSentinel || session == null) return;
                 String current = s.toString();
                 if (current.length() == 0) {
-                    // User hit Backspace deleting our sentinel space
                     session.sendControlKeyTap(MessageOuterClass.ControlKey.Backspace, consumeModifiers());
                     resetSentinel();
                 } else if (current.startsWith(SENTINEL) && current.length() > SENTINEL.length()) {
@@ -428,8 +463,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
             }
         });
 
-        LinearLayout.LayoutParams etLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
-        keyboardBar.addView(keyboardInput, etLp);
+        keyboardBar.addView(keyboardInput, new LinearLayout.LayoutParams(0, dp(38), 1f));
 
         keyboardBar.addView(makeToolBtn("Borrar", "#455A64", new View.OnClickListener() {
             @Override
@@ -456,12 +490,11 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
             }
         }), btnParams(6));
 
-        FrameLayout.LayoutParams kbLp = new FrameLayout.LayoutParams(
+        rootLayout.addView(keyboardBar, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM
-        );
-        rootLayout.addView(keyboardBar, kbLp);
+        ));
     }
 
     private void resetSentinel() {
@@ -608,15 +641,12 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
                     if (wheelY != 0 || wheelX != 0) {
                         scrollAccumY -= wheelY * step;
                         scrollAccumX -= wheelX * step;
-                        // Positive y scrolls up on Windows (natural tablet scroll direction)
                         session.sendMouseWheel(wheelX, wheelY);
                     }
                     return true;
                 }
 
-                if (maxPointers > 1) {
-                    return true;
-                }
+                if (maxPointers > 1) return true;
 
                 float x = event.getX();
                 float y = event.getY();
@@ -795,8 +825,10 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void onConnected(final String peerName, final int dx, final int dy,
-                            final int width, final int height, final int displayCount) {
+                            final int width, final int height, final int displayCount,
+                            final boolean encrypted) {
         this.peerName = peerName;
+        this.sessionEncrypted = encrypted;
         this.displayOffsetX = dx;
         this.displayOffsetY = dy;
         this.remoteWidth = width;
@@ -806,8 +838,9 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                overlayStatus.setText("Conectado a " + peerName + " (" + width + "x" + height + "). Esperando video...");
-                hudText.setText(peerName + " | " + width + "x" + height);
+                String sec = encrypted ? " [E2E]" : " [LAN]";
+                overlayStatus.setText("Conectado a " + peerName + sec + " (" + width + "x" + height + "). Esperando video...");
+                hudText.setText(peerName + sec + " | " + width + "x" + height);
                 monitorBtn.setVisibility(displayCount > 1 ? View.VISIBLE : View.GONE);
                 applyAspectFit();
             }
@@ -831,6 +864,22 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     @Override
     public void onLatency(final long rttMs) {
         this.lastRttMs = rttMs;
+    }
+
+    @Override
+    public void onRemoteClipboard(final String text) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("LiteDesk", text));
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
     }
 
     @Override
@@ -861,8 +910,9 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
             @Override
             public void run() {
                 overlayStatus.setVisibility(View.GONE);
+                String sec = sessionEncrypted ? "E2E " : "";
                 String rtt = lastRttMs > 0 ? " | " + lastRttMs + "ms" : "";
-                hudText.setText(peerName + " | " + codecLabel + " " + width + "x" + height
+                hudText.setText(peerName + " | " + sec + codecLabel + " " + width + "x" + height
                         + " | " + fps + "fps" + rtt);
             }
         });
@@ -885,6 +935,9 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         mainHandler.removeCallbacks(longPressRunnable);
         if (session != null) {
             session.stop();
+        }
+        if (audioPlayer != null) {
+            audioPlayer.release();
         }
         if (videoDecoder != null) {
             videoDecoder.release();

@@ -11,6 +11,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 
 import hbb.MessageOuterClass;
+import hbb.Rendezvous;
 
 /**
  * Framed TCP stream compatible with RustDesk's hbb_common::tcp::FramedStream.
@@ -31,6 +32,10 @@ public class FramedStream {
         this.out = new BufferedOutputStream(socket.getOutputStream(), 16384);
     }
 
+    public void setSoTimeout(int timeoutMs) throws IOException {
+        this.socket.setSoTimeout(timeoutMs);
+    }
+
     public void setCipher(RustDeskCrypto.StreamCipher cipher) {
         this.cipher = cipher;
     }
@@ -40,6 +45,10 @@ public class FramedStream {
     }
 
     public void send(MessageOuterClass.Message msg) throws IOException {
+        sendRaw(msg.toByteArray());
+    }
+
+    public void sendRendezvous(Rendezvous.RendezvousMessage msg) throws IOException {
         sendRaw(msg.toByteArray());
     }
 
@@ -74,6 +83,16 @@ public class FramedStream {
                 continue;
             }
             return MessageOuterClass.Message.parseFrom(raw);
+        }
+    }
+
+    public Rendezvous.RendezvousMessage receiveRendezvous() throws IOException {
+        while (true) {
+            byte[] raw = receiveRaw();
+            if (raw.length == 0) {
+                continue;
+            }
+            return Rendezvous.RendezvousMessage.parseFrom(raw);
         }
     }
 

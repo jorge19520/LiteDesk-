@@ -1,10 +1,12 @@
 package com.litedesk.app.protocol;
 
 import com.google.protobuf.ByteString;
+import com.litedesk.app.audio.AudioPlayer;
 import com.litedesk.app.crypto.RustDeskCrypto;
 import com.litedesk.app.video.VideoDecoder;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -16,80 +18,84 @@ import hbb.MessageOuterClass;
 import hbb.Rendezvous;
 
 /**
- * RustDesk client session controller supporting:
- *  - Direct IP TCP connections (port 21118)
- *  - Encrypted SignedId / PublicKey handshake (kx_version 0 and 1)
- *  - Hash challenge-response password authentication
+ * Complete RustDesk client session controller:
+ *  - Direct IP TCP connections (port 21118) AND 9-digit RustDesk ID via Rendezvous + Relay
+ *  - End-to-end NaCl encryption (SignedId / PublicKey, kx_version 0 and 1)
  *  - Hardware MediaCodec video decoding (H.264, VP8, VP9)
- *  - Strict FIFO MouseEvent, KeyEvent, SwitchDisplay, and TestDelay handling
+ *  - Pure-Java Concentus Opus live audio streaming -> Android AudioTrack
+ *  - Strict FIFO MouseEvent, KeyEvent, Clipboard, SwitchDisplay, and TestDelay handling
  */
 public class RustDeskSession {
 
     public interface Listener {
         void onStatus(String status);
-        void onConnected(String peerName, int displayX, int displayY, int width, int height, int displayCount);
+        void onConnected(String peerName, int displayX, int displayY, int width, int height, int displayCount, boolean encrypted);
         void onResolutionChanged(int displayX, int displayY, int width, int height);
         void onLatency(long rttMs);
+        void onRemoteClipboard(String text);
         void onError(String error);
         void onDisconnected(String reason);
     }
 
     public static final class Config {
-        public final String host;
-        public final int port;
+        public final String target; // IP[:port] OR 9-digit RustDesk ID
         public final String password;
         public final MessageOuterClass.ImageQuality quality;
         public final MessageOuterClass.SupportedDecoding.PreferCodec preferCodec;
-        public final byte[] peerSignPubKeyEd25519;
-        public final String expectedPeerId;
+        public final boolean enableAudio;
+        public final String customIdServer;
+        public final String customRelayServer;
+        public final String customKey;
 
         public Config(
-                String host,
-                int port,
-                String password,
-                MessageOuterClass.ImageQuality quality,
-                MessageOuterClass.SupportedDecoding.PreferCodec preferCodec
-        ) {
-            this(host, port, password, quality, preferCodec, null, null);
-        }
-
-        public Config(
-                String host,
-                int port,
+                String target,
                 String password,
                 MessageOuterClass.ImageQuality quality,
                 MessageOuterClass.SupportedDecoding.PreferCodec preferCodec,
-                byte[] peerSignPubKeyEd25519,
-                String expectedPeerId
+                boolean enableAudio,
+                String customIdServer,
+                String customRelayServer,
+                String customKey
         ) {
-            this.host = host;
-            this.port = port;
+            this.target = target == null ? "" : target.trim();
             this.password = password == null ? "" : password;
             this.quality = quality == null ? MessageOuterClass.ImageQuality.Balanced : quality;
             this.preferCodec = preferCodec == null
                     ? MessageOuterClass.SupportedDecoding.PreferCodec.H264 : preferCodec;
-            this.peerSignPubKeyEd25519 = peerSignPubKeyEd25519;
-            this.expectedPeerId = expectedPeerId;
+            this.enableAudio = enableAudio;
+            this.customIdServer = customIdServer == null ? "" : customIdServer.trim();
+            this.customRelayServer = customRelayServer == null ? "" : customRelayServer.trim();
+            this.customKey = customKey == null ? "" : customKey.trim();
         }
     }
 
     private final Config config;
     private final VideoDecoder videoDecoder;
+    private final AudioPlayer audioPlayer;
     private final Listener listener;
     private final long sessionId = Math.abs(new Random().nextLong());
     private final ExecutorService sendExecutor = Executors.newSingleThreadExecutor();
 
     private volatile boolean running = false;
+    private volatile boolean audioEnabled;
     private volatile FramedStream stream;
     private Thread ioThread;
     private boolean unsupportedCodecReported = false;
     private int currentDisplay = 0;
     private int displayCount = 1;
 
-    public RustDeskSession(Config config, VideoDecoder videoDecoder, Listener listener) {
+    private byte[] peerSignPubKeyEd25519;
+    private String loginUsername;
+
+    public RustDeskSession(Config config, VideoDecoder videoDecoder, AudioPlayer audioPlayer, Listener listener) {
         this.config = config;
         this.videoDecoder = videoDecoder;
+        this.audioPlayer = audioPlayer;
         this.listener = listener;
+        this.audioEnabled = config.enableAudio;
+        if (audioPlayer != null) {
+            audioPlayer.setMuted(!audioEnabled);
+        }
     }
 
     public void start() {
@@ -111,6 +117,34 @@ public class RustDeskSession {
             s.close();
         }
         sendExecutor.shutdownNow();
+    }
+
+    public void setAudioEnabled(boolean enabled) {
+        this.audioEnabled = enabled;
+        if (audioPlayer != null) {
+            audioPlayer.setMuted(!enabled);
+        }
+        MessageOuterClass.OptionMessage opt = MessageOuterClass.OptionMessage.newBuilder()
+                .setDisableAudio(enabled
+                        ? MessageOuterClass.OptionMessage.BoolOption.No
+                        : MessageOuterClass.OptionMessage.BoolOption.Yes)
+                .build();
+        MessageOuterClass.Misc misc = MessageOuterClass.Misc.newBuilder().setOption(opt).build();
+        enqueueSend(MessageOuterClass.Message.newBuilder().setMisc(misc).build());
+    }
+
+    public boolean isAudioEnabled() {
+        return audioEnabled;
+    }
+
+    public void sendClipboardText(String text) {
+        if (text == null || text.isEmpty()) return;
+        MessageOuterClass.Clipboard cb = MessageOuterClass.Clipboard.newBuilder()
+                .setCompress(false)
+                .setFormat(MessageOuterClass.ClipboardFormat.Text)
+                .setContent(ByteString.copyFrom(text.getBytes(StandardCharsets.UTF_8)))
+                .build();
+        enqueueSend(MessageOuterClass.Message.newBuilder().setClipboard(cb).build());
     }
 
     private void enqueueSend(final MessageOuterClass.Message msg) {
@@ -198,10 +232,36 @@ public class RustDeskSession {
     private void runLoop() {
         String disconnectReason = "Sesion finalizada";
         try {
-            notifyStatus("Conectando TCP a " + config.host + ":" + config.port + "...");
-            FramedStream conn = new FramedStream(config.host, config.port, 7000);
+            FramedStream conn;
+            if (RendezvousClient.isDirectAddress(config.target)) {
+                String[] hp = RendezvousClient.splitHostPort(config.target, 21118);
+                String host = hp[0];
+                int port = Integer.parseInt(hp[1]);
+                loginUsername = host;
+                peerSignPubKeyEd25519 = null;
+                notifyStatus("Conectando directo a " + host + ":" + port + "...");
+                conn = new FramedStream(host, port, 7000);
+                notifyStatus("TCP abierto. Esperando handshake...");
+            } else {
+                RendezvousClient.RelayConnection rc = RendezvousClient.connectById(
+                        config.target,
+                        config.customIdServer,
+                        config.customRelayServer,
+                        config.customKey,
+                        new RendezvousClient.StatusCallback() {
+                            @Override
+                            public void onStatus(String status) {
+                                notifyStatus(status);
+                            }
+                        }
+                );
+                conn = rc.stream;
+                peerSignPubKeyEd25519 = rc.peerSignPubKeyEd25519;
+                loginUsername = rc.peerId;
+                notifyStatus("Relay conectado (" + rc.relayHost + "). Esperando handshake...");
+            }
+
             this.stream = conn;
-            notifyStatus("TCP abierto. Esperando handshake de RustDesk...");
 
             while (running) {
                 MessageOuterClass.Message msg = conn.receive();
@@ -217,15 +277,25 @@ public class RustDeskSession {
                         break;
 
                     case LOGIN_RESPONSE:
-                        handleLoginResponse(msg.getLoginResponse());
+                        handleLoginResponse(conn, msg.getLoginResponse());
                         break;
 
                     case VIDEO_FRAME:
                         handleVideoFrame(msg.getVideoFrame());
                         break;
 
+                    case AUDIO_FRAME:
+                        if (audioPlayer != null && audioEnabled) {
+                            audioPlayer.pushOpusFrame(msg.getAudioFrame().getData().toByteArray());
+                        }
+                        break;
+
+                    case CLIPBOARD:
+                        handleClipboard(msg.getClipboard());
+                        break;
+
                     case TEST_DELAY:
-                        handleTestDelay(conn, msg.getTestDelay());
+                        handleTestDelay(msg.getTestDelay());
                         break;
 
                     case MISC:
@@ -268,13 +338,13 @@ public class RustDeskSession {
     }
 
     private void handleSignedId(FramedStream conn, MessageOuterClass.SignedId signedId) throws IOException {
-        notifyStatus("Recibido SignedId. Negociando cifrado...");
+        notifyStatus("Verificando identidad y cifrando canal...");
         byte[] rawSigned = signedId.getId().toByteArray();
-        if (config.peerSignPubKeyEd25519 != null && config.peerSignPubKeyEd25519.length == 32) {
-            byte[] verified = RustDeskCrypto.verifySigned(rawSigned, config.peerSignPubKeyEd25519);
+        if (peerSignPubKeyEd25519 != null && peerSignPubKeyEd25519.length == 32) {
+            byte[] verified = RustDeskCrypto.verifySigned(rawSigned, peerSignPubKeyEd25519);
             if (verified != null) {
                 Rendezvous.IdPk idPk = Rendezvous.IdPk.parseFrom(verified);
-                if (config.expectedPeerId == null || config.expectedPeerId.equals(idPk.getId())) {
+                if (loginUsername == null || loginUsername.equals(idPk.getId())) {
                     byte[] theirBoxPk = idPk.getPk().toByteArray();
                     RustDeskCrypto.KeyExchangeResult kx = RustDeskCrypto.createSymmetricKeyMsg(theirBoxPk);
                     int advertised = idPk.getKxVersion();
@@ -293,11 +363,12 @@ public class RustDeskSession {
                     conn.setCipher(RustDeskCrypto.StreamCipher.createNegotiated(
                             kx.symmetricKey, true, transcript
                     ));
-                    notifyStatus("Cifrado extremo a extremo activo (kx_v" + picked + ")");
+                    notifyStatus("Cifrado E2E activo (kx_v" + picked + ")");
                     return;
                 }
             }
         }
+        // Fallback when no rendezvous key is configured (e.g. unkeyed server)
         conn.send(MessageOuterClass.Message.newBuilder()
                 .setPublicKey(MessageOuterClass.PublicKey.getDefaultInstance())
                 .build());
@@ -321,18 +392,16 @@ public class RustDeskSession {
 
         MessageOuterClass.OptionMessage option = MessageOuterClass.OptionMessage.newBuilder()
                 .setImageQuality(config.quality)
-                .setDisableAudio(MessageOuterClass.OptionMessage.BoolOption.Yes)
-                .setDisableClipboard(MessageOuterClass.OptionMessage.BoolOption.Yes)
+                .setDisableAudio(audioEnabled
+                        ? MessageOuterClass.OptionMessage.BoolOption.No
+                        : MessageOuterClass.OptionMessage.BoolOption.Yes)
+                .setDisableClipboard(MessageOuterClass.OptionMessage.BoolOption.No)
                 .setShowRemoteCursor(MessageOuterClass.OptionMessage.BoolOption.Yes)
                 .setSupportedDecoding(decoding)
                 .build();
 
-        String targetUser = config.expectedPeerId != null
-                ? config.expectedPeerId
-                : config.host;
-
         MessageOuterClass.LoginRequest.Builder lr = MessageOuterClass.LoginRequest.newBuilder()
-                .setUsername(targetUser)
+                .setUsername(loginUsername)
                 .setMyId("litedesk-m1092r")
                 .setMyName("LiteDesk M1092R-1")
                 .setMyPlatform("Android")
@@ -348,7 +417,7 @@ public class RustDeskSession {
         conn.send(MessageOuterClass.Message.newBuilder().setLoginRequest(lr.build()).build());
     }
 
-    private void handleLoginResponse(MessageOuterClass.LoginResponse resp) {
+    private void handleLoginResponse(FramedStream conn, MessageOuterClass.LoginResponse resp) {
         if (resp.hasError()) {
             String err = resp.getError();
             notifyStatus("Respuesta del PC: " + err);
@@ -372,9 +441,9 @@ public class RustDeskSession {
                 }
             }
             videoDecoder.setRemoteSize(w, h);
-            String peerName = !pi.getHostname().isEmpty() ? pi.getHostname() : config.host;
+            String peerName = !pi.getHostname().isEmpty() ? pi.getHostname() : loginUsername;
             if (listener != null) {
-                listener.onConnected(peerName, dx, dy, w, h, displayCount);
+                listener.onConnected(peerName, dx, dy, w, h, displayCount, conn.isSecured());
             }
             requestRefreshVideo();
         }
@@ -409,7 +478,18 @@ public class RustDeskSession {
         }
     }
 
-    private void handleTestDelay(FramedStream conn, MessageOuterClass.TestDelay td) throws IOException {
+    private void handleClipboard(MessageOuterClass.Clipboard cb) {
+        if (!cb.getCompress()
+                && cb.getFormat() == MessageOuterClass.ClipboardFormat.Text
+                && !cb.getContent().isEmpty()) {
+            String text = new String(cb.getContent().toByteArray(), StandardCharsets.UTF_8);
+            if (listener != null) {
+                listener.onRemoteClipboard(text);
+            }
+        }
+    }
+
+    private void handleTestDelay(MessageOuterClass.TestDelay td) {
         if (!td.getFromClient()) {
             enqueueSend(MessageOuterClass.Message.newBuilder().setTestDelay(td).build());
             if (td.getLastDelay() > 0 && listener != null) {
@@ -421,6 +501,10 @@ public class RustDeskSession {
     private boolean handleMisc(MessageOuterClass.Misc misc) {
         if (misc.hasCloseReason()) {
             return false;
+        }
+        if (misc.hasAudioFormat() && audioPlayer != null) {
+            MessageOuterClass.AudioFormat af = misc.getAudioFormat();
+            audioPlayer.configure(af.getSampleRate(), af.getChannels());
         }
         if (misc.hasSwitchDisplay()) {
             MessageOuterClass.SwitchDisplay sd = misc.getSwitchDisplay();

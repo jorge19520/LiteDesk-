@@ -164,6 +164,28 @@ public class ProtocolAndCryptoTest {
         assertEquals(MessageOuterClass.KeyboardMode.Legacy, seq.getKeyEvent().getMode());
     }
 
+    @Test
+    public void testConcentusOpusDecoderAndRendezvousHelpers() throws Exception {
+        // Pure-Java Concentus Opus decoder must decode RFC 6716 3-byte silence frame at 48kHz stereo
+        io.github.jaredmdobson.OpusDecoder dec = new io.github.jaredmdobson.OpusDecoder(48000, 2);
+        byte[] silenceOpus = new byte[]{(byte) 0xF8, (byte) 0xFF, (byte) 0xFE};
+        short[] pcm = new short[5760 * 2];
+        int decodedSamples = dec.decode(silenceOpus, 0, silenceOpus.length, pcm, 0, 5760, false);
+        assertEquals(960, decodedSamples); // 20ms @ 48kHz = 960 samples/channel
+
+        // Rendezvous address detection and RS_PUB_KEY Base64 decoding
+        assertTrue(com.litedesk.app.protocol.RendezvousClient.isDirectAddress("192.168.100.39:21118"));
+        assertTrue(com.litedesk.app.protocol.RendezvousClient.isDirectAddress("192.168.100.39"));
+        assertFalse(com.litedesk.app.protocol.RendezvousClient.isDirectAddress("123 456 789"));
+        assertFalse(com.litedesk.app.protocol.RendezvousClient.isDirectAddress("987654321"));
+        assertEquals("123456789", com.litedesk.app.protocol.RendezvousClient.normalizePeerId("123 456 789"));
+
+        byte[] rsKey = com.litedesk.app.protocol.RendezvousClient.decodeBase64Key(
+                com.litedesk.app.protocol.RendezvousClient.DEFAULT_RS_PUB_KEY);
+        assertNotNull(rsKey);
+        assertEquals(32, rsKey.length);
+    }
+
     private static byte[] hexToBytes(String s) {
         int n = s.length() / 2;
         byte[] out = new byte[n];

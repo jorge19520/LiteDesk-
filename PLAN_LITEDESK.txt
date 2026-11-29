@@ -132,25 +132,25 @@ Como funcionara LiteDesk (APK ultraligero de ~2 a 4 MB):
         Alt, Win, Enter, Backspace, Ctrl+Alt+Del, cambiar monitor, desconectar).
 [*] 4.4 Implementar envio de KeyEvent (caracteres Unicode/ASCII y teclas de
         control desde el teclado virtual de Android).
-[ ] 4.5 Compilar en GitHub Actions y validar control completo del PC desde la
+[*] 4.5 Compilar en GitHub Actions y validar control completo del PC desde la
         tablet M1092R-1.
 
 === FASE 5: HITO 2 - CONEXION POR ID DE RUSTDESK (RENDEZVOUS + RELAY) ===
-[ ] 5.1 Implementar cliente del servidor de ID (hbbs, puerto 21116 UDP/TCP)
+[*] 5.1 Implementar cliente del servidor de ID (hbbs, puerto 21116 UDP/TCP)
         usando rendezvous.proto (PunchHoleRequest, PunchHoleResponse,
         FetchLocalAddr, RequestRelay, RelayResponse).
-[ ] 5.2 Implementar tunel por servidor Relay (hbbr, puerto 21117 TCP) para poder
+[*] 5.2 Implementar tunel por servidor Relay (hbbr, puerto 21117 TCP) para poder
         conectarte por ID de 9 digitos desde cualquier red / Internet.
-[ ] 5.3 Anadir configuracion de servidores (publicos de RustDesk o servidor
+[*] 5.3 Anadir configuracion de servidores (publicos de RustDesk o servidor
         propio: ID Server, Relay Server, Key) y lista de equipos recientes.
 [ ] 5.4 Compilar en GitHub Actions y probar conexion usando el ID de RustDesk
         de tu PC.
 
 === FASE 6: PULIDO, ESTABILIDAD Y EXTRAS (VERSION 1.1+) ===
-[ ] 6.1 Portapapeles de texto bidireccional (Clipboard entre tablet y PC).
-[ ] 6.2 Selector de calidad y FPS (Alta / Balanceada / Ahorro Wi-Fi 2.4 GHz) y
+[*] 6.1 Portapapeles de texto bidireccional (Clipboard entre tablet y PC).
+[*] 6.2 Selector de calidad y FPS (Alta / Balanceada / Ahorro Wi-Fi 2.4 GHz) y
         cambio entre multiples monitores (SwitchDisplay).
-[ ] 6.3 Soporte opcional de audio remoto (AudioFrame Opus -> AudioTrack).
+[*] 6.3 Soporte opcional de audio remoto (AudioFrame Opus -> AudioTrack).
 [ ] 6.4 Indicador de latencia (ms), reconexion limpia y manejo de bloqueo o
         rotacion de pantalla.
 

@@ -21,24 +21,31 @@ import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 
+import com.litedesk.app.protocol.RendezvousClient;
+
 import java.net.InetSocketAddress;
 import java.net.Socket;
 
 import hbb.MessageOuterClass;
-import hbb.Rendezvous;
 
 /**
- * LiteDesk v0.3 (Phase 4 - Full Interactive Remote Control for Android 4.4.2 / API 19).
+ * LiteDesk v0.4 (Phase 5 + Live Opus Audio + Clipboard):
+ * Supports both LAN Direct IP (IP:21118) and global 9-digit RustDesk IDs via Rendezvous/Relay.
  */
 public class MainActivity extends Activity {
 
     private static final String PREFS = "litedesk_prefs";
 
-    private EditText hostInput;
+    private EditText targetInput;
     private EditText passwordInput;
     private CheckBox rememberPwCheck;
+    private CheckBox enableAudioCheck;
     private Spinner qualitySpinner;
     private Spinner codecSpinner;
+    private LinearLayout serverBox;
+    private EditText idServerInput;
+    private EditText relayServerInput;
+    private EditText serverKeyInput;
     private TextView logView;
     private Button testBtn;
 
@@ -58,27 +65,27 @@ public class MainActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("LiteDesk v0.3 (Control Completo)");
+        title.setText("LiteDesk v0.4 (Video + Audio + ID)");
         title.setTextColor(Color.parseColor("#4FC3F7"));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Cliente ligero RustDesk (H.264/VP8 + Mouse + Teclado) para Android 4.4.2");
+        subtitle.setText("Cliente ligero RustDesk: IP directa o ID de 9 digitos + Audio Opus");
         subtitle.setTextColor(Color.parseColor("#B0BEC5"));
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         subtitle.setPadding(0, dp(4), 0, dp(14));
         root.addView(subtitle);
 
-        // Host input
-        root.addView(makeLabel("Host PC (IP:Puerto directo de RustDesk):"));
-        hostInput = makeInput(
+        // Target input (IP:port OR RustDesk ID)
+        root.addView(makeLabel("IP del PC (red local) o ID de RustDesk (9 digitos):"));
+        targetInput = makeInput(
                 prefs.getString("last_host", "192.168.100.39:21118"),
-                "Ej. 192.168.100.39:21118",
+                "Ej. 192.168.100.39:21118  o  123 456 789",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI
         );
-        root.addView(hostInput, inputParams());
+        root.addView(targetInput, inputParams());
 
         // Password input
         root.addView(makeLabel("Contrasena de RustDesk:"));
@@ -90,16 +97,29 @@ public class MainActivity extends Activity {
         );
         root.addView(passwordInput, inputParams());
 
-        rememberPwCheck = new CheckBox(this);
-        rememberPwCheck.setText("Recordar contrasena en esta tablet");
-        rememberPwCheck.setTextColor(Color.parseColor("#CFD8DC"));
-        rememberPwCheck.setChecked(savedRemember);
-        LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
+        // Checkboxes row
+        LinearLayout checkRow = new LinearLayout(this);
+        checkRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams crLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
         );
-        cbLp.bottomMargin = dp(10);
-        root.addView(rememberPwCheck, cbLp);
+        crLp.bottomMargin = dp(10);
+
+        enableAudioCheck = new CheckBox(this);
+        enableAudioCheck.setText("Audio del PC");
+        enableAudioCheck.setTextColor(Color.parseColor("#81C784"));
+        enableAudioCheck.setChecked(prefs.getBoolean("enable_audio", true));
+
+        rememberPwCheck = new CheckBox(this);
+        rememberPwCheck.setText("Recordar contrasena");
+        rememberPwCheck.setTextColor(Color.parseColor("#CFD8DC"));
+        rememberPwCheck.setChecked(savedRemember);
+
+        LinearLayout.LayoutParams halfCb = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        checkRow.addView(enableAudioCheck, halfCb);
+        checkRow.addView(rememberPwCheck, halfCb);
+        root.addView(checkRow, crLp);
 
         // Quality & Codec row
         LinearLayout optRow = new LinearLayout(this);
@@ -111,21 +131,19 @@ public class MainActivity extends Activity {
         rowLp.bottomMargin = dp(12);
 
         qualitySpinner = new Spinner(this);
-        ArrayAdapter<String> qAdapter = new ArrayAdapter<String>(
+        qualitySpinner.setAdapter(new ArrayAdapter<String>(
                 this,
                 android.R.layout.simple_spinner_dropdown_item,
                 new String[]{"Calidad: Balanceada", "Calidad: Baja (rapida)", "Calidad: Alta"}
-        );
-        qualitySpinner.setAdapter(qAdapter);
+        ));
         qualitySpinner.setBackgroundColor(Color.parseColor("#1E2732"));
 
         codecSpinner = new Spinner(this);
-        ArrayAdapter<String> cAdapter = new ArrayAdapter<String>(
+        codecSpinner.setAdapter(new ArrayAdapter<String>(
                 this,
                 android.R.layout.simple_spinner_dropdown_item,
                 new String[]{"Codec: H.264 (HW RK3188)", "Codec: VP8", "Codec: Auto"}
-        );
-        codecSpinner.setAdapter(cAdapter);
+        ));
         codecSpinner.setBackgroundColor(Color.parseColor("#1E2732"));
 
         LinearLayout.LayoutParams halfLeft = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -155,9 +173,24 @@ public class MainActivity extends Activity {
         });
         root.addView(connectBtn, cBtnLp);
 
-        // Secondary TCP Probe button
+        // Secondary buttons row: Custom Server config + TCP Probe
+        LinearLayout secRow = new LinearLayout(this);
+        secRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        final Button serverToggleBtn = new Button(this);
+        serverToggleBtn.setText("Servidor ID/Relay (Opcional)");
+        serverToggleBtn.setBackgroundColor(Color.parseColor("#263238"));
+        serverToggleBtn.setTextColor(Color.parseColor("#B0BEC5"));
+        serverToggleBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean show = serverBox.getVisibility() != View.VISIBLE;
+                serverBox.setVisibility(show ? View.VISIBLE : View.GONE);
+            }
+        });
+
         testBtn = new Button(this);
-        testBtn.setText("Probar conexion TCP");
+        testBtn.setText("Probar TCP");
         testBtn.setBackgroundColor(Color.parseColor("#37474F"));
         testBtn.setTextColor(Color.WHITE);
         testBtn.setOnClickListener(new View.OnClickListener() {
@@ -166,7 +199,36 @@ public class MainActivity extends Activity {
                 runTcpProbe();
             }
         });
-        root.addView(testBtn);
+
+        secRow.addView(serverToggleBtn, halfLeft);
+        secRow.addView(testBtn, halfRight);
+        root.addView(secRow);
+
+        // Expandable Custom Server box (for custom hbbs/hbbr or public RustDesk default)
+        serverBox = new LinearLayout(this);
+        serverBox.setOrientation(LinearLayout.VERTICAL);
+        serverBox.setBackgroundColor(Color.parseColor("#161E27"));
+        serverBox.setPadding(dp(12), dp(12), dp(12), dp(12));
+        serverBox.setVisibility(View.GONE);
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        sbLp.topMargin = dp(10);
+
+        serverBox.addView(makeLabel("ID Server (vacio = publico " + RendezvousClient.DEFAULT_ID_SERVER + "):"));
+        idServerInput = makeInput(prefs.getString("id_server", ""), RendezvousClient.DEFAULT_ID_SERVER, InputType.TYPE_CLASS_TEXT);
+        serverBox.addView(idServerInput, inputParams());
+
+        serverBox.addView(makeLabel("Relay Server (opcional):"));
+        relayServerInput = makeInput(prefs.getString("relay_server", ""), "Automatico desde ID Server", InputType.TYPE_CLASS_TEXT);
+        serverBox.addView(relayServerInput, inputParams());
+
+        serverBox.addView(makeLabel("Key publica del servidor (opcional):"));
+        serverKeyInput = makeInput(prefs.getString("server_key", ""), "Clave publica por defecto", InputType.TYPE_CLASS_TEXT);
+        serverBox.addView(serverKeyInput, inputParams());
+
+        root.addView(serverBox, sbLp);
 
         logView = new TextView(this);
         logView.setTextColor(Color.parseColor("#CFD8DC"));
@@ -186,33 +248,31 @@ public class MainActivity extends Activity {
     }
 
     private void launchSession() {
-        String raw = hostInput.getText().toString().trim();
+        String raw = targetInput.getText().toString().trim();
         if (raw.isEmpty()) {
-            appendLog("ERROR: Escribe la IP de tu PC.");
+            appendLog("ERROR: Escribe la IP de tu PC o tu ID de RustDesk.");
             return;
         }
         String pw = passwordInput.getText().toString();
         boolean remember = rememberPwCheck.isChecked();
+        boolean audio = enableAudioCheck.isChecked();
+        String idSrv = idServerInput.getText().toString().trim();
+        String relaySrv = relayServerInput.getText().toString().trim();
+        String srvKey = serverKeyInput.getText().toString().trim();
+
         SharedPreferences.Editor ed = getSharedPreferences(PREFS, MODE_PRIVATE).edit();
         ed.putString("last_host", raw);
         ed.putBoolean("remember_pw", remember);
+        ed.putBoolean("enable_audio", audio);
+        ed.putString("id_server", idSrv);
+        ed.putString("relay_server", relaySrv);
+        ed.putString("server_key", srvKey);
         if (remember) {
             ed.putString("last_pw", pw);
         } else {
             ed.remove("last_pw");
         }
         ed.apply();
-
-        String host = raw;
-        int port = 21118;
-        int colon = raw.lastIndexOf(':');
-        if (colon > 0 && colon < raw.length() - 1) {
-            host = raw.substring(0, colon);
-            try {
-                port = Integer.parseInt(raw.substring(colon + 1));
-            } catch (NumberFormatException ignored) {
-            }
-        }
 
         int qIdx = qualitySpinner.getSelectedItemPosition();
         int qualityVal = qIdx == 1 ? MessageOuterClass.ImageQuality.Low_VALUE
@@ -225,11 +285,14 @@ public class MainActivity extends Activity {
                 : MessageOuterClass.SupportedDecoding.PreferCodec.H264_VALUE;
 
         Intent intent = new Intent(this, SessionActivity.class);
-        intent.putExtra(SessionActivity.EXTRA_HOST, host);
-        intent.putExtra(SessionActivity.EXTRA_PORT, port);
+        intent.putExtra(SessionActivity.EXTRA_TARGET, raw);
         intent.putExtra(SessionActivity.EXTRA_PASSWORD, pw);
         intent.putExtra(SessionActivity.EXTRA_QUALITY, qualityVal);
         intent.putExtra(SessionActivity.EXTRA_CODEC, codecVal);
+        intent.putExtra(SessionActivity.EXTRA_AUDIO, audio);
+        intent.putExtra(SessionActivity.EXTRA_ID_SERVER, idSrv);
+        intent.putExtra(SessionActivity.EXTRA_RELAY_SERVER, relaySrv);
+        intent.putExtra(SessionActivity.EXTRA_SERVER_KEY, srvKey);
         startActivity(intent);
     }
 
@@ -265,12 +328,10 @@ public class MainActivity extends Activity {
 
     private void runSelfCheck() {
         StringBuilder sb = new StringBuilder();
-        sb.append("=== Controles dentro de la sesion ===\n");
-        sb.append(" * Toque corto: clic izquierdo\n");
-        sb.append(" * Mantener presionado: clic derecho\n");
-        sb.append(" * Arrastrar 1 dedo: arrastrar ventanas / seleccionar\n");
-        sb.append(" * 2 dedos: scroll (o toque de 2 dedos = clic derecho)\n");
-        sb.append(" * Boton 'Menu' arriba: Teclado, Modo Mouse, Ctrl/Alt/Esc/Win\n\n");
+        sb.append("=== LiteDesk v0.4 listo ===\n");
+        sb.append(" * Red local: escribe IP:21118 (ej. 192.168.100.39:21118)\n");
+        sb.append(" * Internet/NAT: escribe tu ID RustDesk de 9 digitos\n");
+        sb.append(" * Audio Opus en vivo + Portapapeles + Mouse + Teclado\n\n");
         sb.append("Equipo: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
                 .append(" | Android ").append(Build.VERSION.RELEASE)
                 .append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
@@ -297,22 +358,25 @@ public class MainActivity extends Activity {
     }
 
     private void runTcpProbe() {
-        final String raw = hostInput.getText().toString().trim();
+        final String raw = targetInput.getText().toString().trim();
         testBtn.setEnabled(false);
-        appendLog("\n-> Probando TCP hacia " + raw + " ...");
         new Thread(new Runnable() {
             @Override
             public void run() {
-                String host = raw;
-                int port = 21118;
-                int colon = raw.lastIndexOf(':');
-                if (colon > 0 && colon < raw.length() - 1) {
-                    host = raw.substring(0, colon);
-                    try {
-                        port = Integer.parseInt(raw.substring(colon + 1));
-                    } catch (NumberFormatException ignored) {
-                    }
+                String host;
+                int port;
+                if (RendezvousClient.isDirectAddress(raw)) {
+                    String[] hp = RendezvousClient.splitHostPort(raw, 21118);
+                    host = hp[0];
+                    port = Integer.parseInt(hp[1]);
+                } else {
+                    String customId = idServerInput.getText().toString().trim();
+                    String srv = customId.isEmpty() ? RendezvousClient.DEFAULT_ID_SERVER : customId;
+                    String[] hp = RendezvousClient.splitHostPort(srv, RendezvousClient.DEFAULT_RENDEZVOUS_PORT);
+                    host = hp[0];
+                    port = Integer.parseInt(hp[1]);
                 }
+                appendLog("\n-> Probando TCP hacia " + host + ":" + port + " ...");
                 long t0 = System.currentTimeMillis();
                 Socket s = null;
                 try {
