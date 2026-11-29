@@ -16,6 +16,7 @@ import java.util.List;
 public class VideoDecoder {
 
     public interface StatsListener {
+        void onFirstFrameRendered();
         void onVideoStats(String codecLabel, int width, int height, int fps);
         void onDecoderError(String message);
     }
@@ -30,6 +31,7 @@ public class VideoDecoder {
     private byte[] lastPps;
     private boolean configured = false;
     private boolean waitingForKeyFrame = true;
+    private volatile boolean renderedOnCurrentSurface = false;
 
     private final StatsListener statsListener;
     private int framesThisSecond = 0;
@@ -45,7 +47,23 @@ public class VideoDecoder {
                 releaseLocked();
                 this.surface = surface;
                 this.waitingForKeyFrame = true;
+                this.renderedOnCurrentSurface = false;
             }
+        }
+    }
+
+    public boolean hasRenderedOnCurrentSurface() {
+        return renderedOnCurrentSurface;
+    }
+
+    public void resetStreamState() {
+        synchronized (lock) {
+            releaseLocked();
+            this.activeMime = null;
+            this.lastSps = null;
+            this.lastPps = null;
+            this.waitingForKeyFrame = true;
+            this.renderedOnCurrentSurface = false;
         }
     }
 
@@ -202,10 +220,15 @@ public class VideoDecoder {
             }
 
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            boolean renderedInThisCall = false;
+            int tryAgainLimit = !renderedOnCurrentSurface ? 4 : 0;
+            int tryAgainCount = 0;
             while (true) {
-                int outIdx = codec.dequeueOutputBuffer(info, 0);
+                long timeoutUs = (!renderedOnCurrentSurface && !renderedInThisCall) ? 20000L : 0L;
+                int outIdx = codec.dequeueOutputBuffer(info, timeoutUs);
                 if (outIdx >= 0) {
                     codec.releaseOutputBuffer(outIdx, true);
+                    renderedInThisCall = true;
                     recordRenderedFrame();
                 } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     MediaFormat outFmt = codec.getOutputFormat();
@@ -218,6 +241,10 @@ public class VideoDecoder {
                 } else if (outIdx == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
                     codec.getOutputBuffers();
                 } else {
+                    if (!renderedOnCurrentSurface && !renderedInThisCall && tryAgainCount < tryAgainLimit) {
+                        tryAgainCount++;
+                        continue;
+                    }
                     break;
                 }
             }
@@ -231,6 +258,12 @@ public class VideoDecoder {
     }
 
     private void recordRenderedFrame() {
+        if (!renderedOnCurrentSurface) {
+            renderedOnCurrentSurface = true;
+            if (statsListener != null) {
+                statsListener.onFirstFrameRendered();
+            }
+        }
         framesThisSecond++;
         long now = System.currentTimeMillis();
         if (now - lastStatsTimeMs >= 1000) {

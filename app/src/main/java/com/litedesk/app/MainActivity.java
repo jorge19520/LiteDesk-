@@ -29,7 +29,7 @@ import java.net.Socket;
 import hbb.MessageOuterClass;
 
 /**
- * LiteDesk v0.4 (Phase 5 + Live Opus Audio + Clipboard):
+ * LiteDesk v0.5 (Phase 6 Polish: Auto-Refresh on Resume + Remote PC Cursor + Audio + ID):
  * Supports both LAN Direct IP (IP:21118) and global 9-digit RustDesk IDs via Rendezvous/Relay.
  */
 public class MainActivity extends Activity {
@@ -65,14 +65,14 @@ public class MainActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("LiteDesk v0.4 (Video + Audio + ID)");
+        title.setText("LiteDesk v0.5 (Video + Audio + Cursor)");
         title.setTextColor(Color.parseColor("#4FC3F7"));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Cliente ligero RustDesk: IP directa o ID de 9 digitos + Audio Opus");
+        subtitle.setText("Cliente ligero RustDesk: IP directa o ID de 9 digitos + Audio + Puntero PC");
         subtitle.setTextColor(Color.parseColor("#B0BEC5"));
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         subtitle.setPadding(0, dp(4), 0, dp(14));
@@ -328,10 +328,10 @@ public class MainActivity extends Activity {
 
     private void runSelfCheck() {
         StringBuilder sb = new StringBuilder();
-        sb.append("=== LiteDesk v0.4 listo ===\n");
+        sb.append("=== LiteDesk v0.5 listo ===\n");
         sb.append(" * Red local: escribe IP:21118 (ej. 192.168.100.39:21118)\n");
         sb.append(" * Internet/NAT: escribe tu ID RustDesk de 9 digitos\n");
-        sb.append(" * Audio Opus en vivo + Portapapeles + Mouse + Teclado\n\n");
+        sb.append(" * Audio Opus + Puntero PC + Auto-refresco al volver + Portapapeles\n\n");
         sb.append("Equipo: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
                 .append(" | Android ").append(Build.VERSION.RELEASE)
                 .append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");

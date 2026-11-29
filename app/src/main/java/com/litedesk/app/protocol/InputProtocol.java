@@ -122,4 +122,27 @@ public final class InputProtocol {
         int ry = Math.min(remoteH - 1, Math.max(0, Math.round(ny * (remoteH - 1))));
         return new int[]{displayX + rx, displayY + ry};
     }
+
+    /**
+     * Maps remote desktop coordinates (virtual screen space) back to SurfaceView pixels
+     * (0..viewW, 0..viewH). Returns null when the pointer is outside the currently viewed display.
+     */
+    public static float[] mapRemoteToSurface(
+            int remoteX, int remoteY,
+            int viewW, int viewH,
+            int displayX, int displayY,
+            int remoteW, int remoteH
+    ) {
+        if (viewW <= 0 || viewH <= 0 || remoteW <= 1 || remoteH <= 1) {
+            return null;
+        }
+        int localX = remoteX - displayX;
+        int localY = remoteY - displayY;
+        if (localX < 0 || localY < 0 || localX >= remoteW || localY >= remoteH) {
+            return null;
+        }
+        float sx = ((float) localX / (float) (remoteW - 1)) * (float) viewW;
+        float sy = ((float) localY / (float) (remoteH - 1)) * (float) viewH;
+        return new float[]{sx, sy};
+    }
 }

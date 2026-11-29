@@ -29,8 +29,12 @@ public class RustDeskSession {
 
     public interface Listener {
         void onStatus(String status);
-        void onConnected(String peerName, int displayX, int displayY, int width, int height, int displayCount, boolean encrypted);
-        void onResolutionChanged(int displayX, int displayY, int width, int height);
+        void onConnected(String peerName, int displayX, int displayY, int width, int height,
+                         int displayCount, boolean cursorEmbedded, boolean encrypted);
+        void onResolutionChanged(int displayX, int displayY, int width, int height, boolean cursorEmbedded);
+        void onCursorPosition(int x, int y);
+        void onCursorData(long id, int hotX, int hotY, int width, int height, byte[] colors);
+        void onCursorId(long id);
         void onLatency(long rttMs);
         void onRemoteClipboard(String text);
         void onError(String error);
@@ -117,6 +121,20 @@ public class RustDeskSession {
             s.close();
         }
         sendExecutor.shutdownNow();
+    }
+
+    public boolean isRunning() {
+        return running;
+    }
+
+    public void setShowRemoteCursor(boolean show) {
+        MessageOuterClass.OptionMessage opt = MessageOuterClass.OptionMessage.newBuilder()
+                .setShowRemoteCursor(show
+                        ? MessageOuterClass.OptionMessage.BoolOption.Yes
+                        : MessageOuterClass.OptionMessage.BoolOption.No)
+                .build();
+        MessageOuterClass.Misc misc = MessageOuterClass.Misc.newBuilder().setOption(opt).build();
+        enqueueSend(MessageOuterClass.Message.newBuilder().setMisc(misc).build());
     }
 
     public void setAudioEnabled(boolean enabled) {
@@ -290,6 +308,29 @@ public class RustDeskSession {
                         }
                         break;
 
+                    case CURSOR_POSITION:
+                        if (listener != null) {
+                            MessageOuterClass.CursorPosition cp = msg.getCursorPosition();
+                            listener.onCursorPosition(cp.getX(), cp.getY());
+                        }
+                        break;
+
+                    case CURSOR_DATA:
+                        if (listener != null) {
+                            MessageOuterClass.CursorData cd = msg.getCursorData();
+                            listener.onCursorData(
+                                    cd.getId(), cd.getHotx(), cd.getHoty(),
+                                    cd.getWidth(), cd.getHeight(), cd.getColors().toByteArray()
+                            );
+                        }
+                        break;
+
+                    case CURSOR_ID:
+                        if (listener != null) {
+                            listener.onCursorId(msg.getCursorId());
+                        }
+                        break;
+
                     case CLIPBOARD:
                         handleClipboard(msg.getClipboard());
                         break;
@@ -429,12 +470,14 @@ public class RustDeskSession {
         if (resp.hasPeerInfo()) {
             MessageOuterClass.PeerInfo pi = resp.getPeerInfo();
             int dx = 0, dy = 0, w = 1280, h = 720;
+            boolean cursorEmbedded = false;
             displayCount = Math.max(1, pi.getDisplaysCount());
             if (pi.getDisplaysCount() > 0) {
                 currentDisplay = Math.max(0, Math.min(pi.getCurrentDisplay(), pi.getDisplaysCount() - 1));
                 MessageOuterClass.DisplayInfo di = pi.getDisplays(currentDisplay);
                 dx = di.getX();
                 dy = di.getY();
+                cursorEmbedded = di.getCursorEmbedded();
                 if (di.getWidth() > 0 && di.getHeight() > 0) {
                     w = di.getWidth();
                     h = di.getHeight();
@@ -443,7 +486,7 @@ public class RustDeskSession {
             videoDecoder.setRemoteSize(w, h);
             String peerName = !pi.getHostname().isEmpty() ? pi.getHostname() : loginUsername;
             if (listener != null) {
-                listener.onConnected(peerName, dx, dy, w, h, displayCount, conn.isSecured());
+                listener.onConnected(peerName, dx, dy, w, h, displayCount, cursorEmbedded, conn.isSecured());
             }
             requestRefreshVideo();
         }
@@ -511,7 +554,8 @@ public class RustDeskSession {
             if (sd.getWidth() > 0 && sd.getHeight() > 0) {
                 videoDecoder.setRemoteSize(sd.getWidth(), sd.getHeight());
                 if (listener != null) {
-                    listener.onResolutionChanged(sd.getX(), sd.getY(), sd.getWidth(), sd.getHeight());
+                    listener.onResolutionChanged(
+                            sd.getX(), sd.getY(), sd.getWidth(), sd.getHeight(), sd.getCursorEmbedded());
                 }
             }
         }

@@ -186,6 +186,43 @@ public class ProtocolAndCryptoTest {
         assertEquals(32, rsKey.length);
     }
 
+    @Test
+    public void testCursorCoordinateProjectionAndProto() throws Exception {
+        // Round-trip projection on a 1366x768 display offset at (100, 50) mapped onto 1280x720 SurfaceView
+        float[] origin = com.litedesk.app.protocol.InputProtocol.mapRemoteToSurface(
+                100, 50, 1280, 720, 100, 50, 1366, 768);
+        assertNotNull(origin);
+        assertEquals(0f, origin[0], 0.01f);
+        assertEquals(0f, origin[1], 0.01f);
+
+        float[] bottomRight = com.litedesk.app.protocol.InputProtocol.mapRemoteToSurface(
+                100 + 1365, 50 + 767, 1280, 720, 100, 50, 1366, 768);
+        assertNotNull(bottomRight);
+        assertEquals(1280f, bottomRight[0], 0.01f);
+        assertEquals(720f, bottomRight[1], 0.01f);
+
+        float[] mid = com.litedesk.app.protocol.InputProtocol.mapRemoteToSurface(
+                100 + 683, 50 + 384, 1280, 720, 100, 50, 1366, 768);
+        assertNotNull(mid);
+        assertEquals(640.47f, mid[0], 1.0f);
+        assertEquals(360.47f, mid[1], 1.0f);
+
+        // Cursor on another monitor must return null so overlay hides cleanly
+        assertNull(com.litedesk.app.protocol.InputProtocol.mapRemoteToSurface(
+                50, 50, 1280, 720, 100, 50, 1366, 768));
+        assertNull(com.litedesk.app.protocol.InputProtocol.mapRemoteToSurface(
+                100 + 1366, 50, 1280, 720, 100, 50, 1366, 768));
+
+        // Verify CursorPosition protobuf round-trip
+        MessageOuterClass.Message cpMsg = MessageOuterClass.Message.newBuilder()
+                .setCursorPosition(MessageOuterClass.CursorPosition.newBuilder().setX(420).setY(315).build())
+                .build();
+        MessageOuterClass.Message parsed = MessageOuterClass.Message.parseFrom(cpMsg.toByteArray());
+        assertEquals(MessageOuterClass.Message.UnionCase.CURSOR_POSITION, parsed.getUnionCase());
+        assertEquals(420, parsed.getCursorPosition().getX());
+        assertEquals(315, parsed.getCursorPosition().getY());
+    }
+
     private static byte[] hexToBytes(String s) {
         int n = s.length() / 2;
         byte[] out = new byte[n];
