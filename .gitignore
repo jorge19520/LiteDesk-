@@ -1,0 +1,16 @@
+# Local reference files downloaded from rustdesk/rustdesk (not committed)
+ref_rustdesk/
+
+# Gradle & Android build artifacts
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+.DS_Store
+
+# Signing keys & secrets (never commit)
+*.jks
+*.keystore
+key.properties
