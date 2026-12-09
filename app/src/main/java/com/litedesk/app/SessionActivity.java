@@ -37,6 +37,7 @@ import com.litedesk.app.protocol.InputProtocol;
 import com.litedesk.app.protocol.RustDeskSession;
 import com.litedesk.app.video.CursorOverlayView;
 import com.litedesk.app.video.VideoDecoder;
+import com.litedesk.app.video.ZoomViewport;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -71,8 +72,10 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     private static final String COL_BTN_ACTIVE = "#8E24AA";
 
     private FrameLayout rootLayout;
+    private FrameLayout viewportLayer;
     private SurfaceView surfaceView;
     private CursorOverlayView cursorOverlayView;
+    private final ZoomViewport zoomViewport = new ZoomViewport();
     private TextView hudText;
     private LinearLayout overlayContainer;
     private TextView overlayStatus;
@@ -82,6 +85,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     private Button modeBtn;
     private Button audioBtn;
     private Button cursorBtn;
+    private Button zoomBtn;
     private Button rightClickBtn;
     private Button shiftBtn;
     private Button ctrlBtn;
@@ -133,6 +137,10 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     private boolean isLeftDown = false;
     private boolean longPressTriggered = false;
     private boolean twoFingerMoved = false;
+    private boolean fourFingerZoomActive = false;
+    private float fourPrevCx = 0f;
+    private float fourPrevCy = 0f;
+    private float fourPrevRadius = 0f;
     private long lastMoveSentMs = 0;
     private long lastLeftTapMs = 0;
     private float lastLeftTapSurfaceX = 0f;
@@ -194,28 +202,35 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         rootLayout = new FrameLayout(this);
         rootLayout.setBackgroundColor(Color.BLACK);
 
-        surfaceView = new SurfaceView(this);
-        FrameLayout.LayoutParams svLp = new FrameLayout.LayoutParams(
+        viewportLayer = new FrameLayout(this);
+        viewportLayer.setBackgroundColor(Color.BLACK);
+        rootLayout.addView(viewportLayer, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                Gravity.CENTER
-        );
-        rootLayout.addView(surfaceView, svLp);
-        surfaceView.getHolder().addCallback(this);
-        surfaceView.setOnTouchListener(new View.OnTouchListener() {
+                FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+        viewportLayer.setOnTouchListener(new View.OnTouchListener() {
             @Override
             public boolean onTouch(View v, MotionEvent event) {
                 return handleSurfaceTouch(event);
             }
         });
 
+        surfaceView = new SurfaceView(this);
+        FrameLayout.LayoutParams svLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.TOP | Gravity.LEFT
+        );
+        viewportLayer.addView(surfaceView, svLp);
+        surfaceView.getHolder().addCallback(this);
+
         cursorOverlayView = new CursorOverlayView(this);
         FrameLayout.LayoutParams curLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                Gravity.CENTER
+                Gravity.TOP | Gravity.LEFT
         );
-        rootLayout.addView(cursorOverlayView, curLp);
+        viewportLayer.addView(cursorOverlayView, curLp);
 
         overlayContainer = new LinearLayout(this);
         overlayContainer.setOrientation(LinearLayout.VERTICAL);
@@ -362,6 +377,18 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
             }
         });
         row1.addView(cursorBtn, btnParams(6));
+
+        zoomBtn = makeToolBtn("Zoom 1x", COL_BTN_NEUTRAL, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                zoomViewport.reset();
+                applyZoomLayoutNow();
+                updateZoomButton();
+                showBriefHud("Zoom: 1.0x");
+            }
+        });
+        zoomBtn.setVisibility(View.GONE);
+        row1.addView(zoomBtn, btnParams(6));
 
         row1.addView(makeToolBtn("2x Clic", COL_BTN_PURPLE, new View.OnClickListener() {
             @Override
@@ -716,6 +743,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
                 isLeftDown = false;
                 longPressTriggered = false;
                 twoFingerMoved = false;
+                fourFingerZoomActive = false;
                 scrollAccumX = 0f;
                 scrollAccumY = 0f;
                 mainHandler.removeCallbacks(longPressRunnable);
@@ -729,7 +757,15 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
                     session.sendMouseButton(InputProtocol.MOUSE_BUTTON_LEFT, false, cursorX, cursorY, null);
                     isLeftDown = false;
                 }
-                if (count >= 2) {
+                if (count >= 4) {
+                    fourFingerZoomActive = true;
+                    float[] stats = computeMultiTouchStats(event, count);
+                    fourPrevCx = stats[0];
+                    fourPrevCy = stats[1];
+                    fourPrevRadius = stats[2];
+                    return true;
+                }
+                if (count >= 2 && !fourFingerZoomActive) {
                     twoFingerLastX = (event.getX(0) + event.getX(1)) * 0.5f;
                     twoFingerLastY = (event.getY(0) + event.getY(1)) * 0.5f;
                     twoFingerMoved = false;
@@ -737,6 +773,28 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
                 return true;
 
             case MotionEvent.ACTION_MOVE:
+                if (count >= 4) {
+                    fourFingerZoomActive = true;
+                    float[] stats = computeMultiTouchStats(event, count);
+                    float cx = stats[0];
+                    float cy = stats[1];
+                    float rad = stats[2];
+                    zoomViewport.setBounds(viewportLayer.getWidth(), viewportLayer.getHeight(), remoteWidth, remoteHeight);
+                    zoomViewport.applyFourFingerTransform(fourPrevCx, fourPrevCy, fourPrevRadius, cx, cy, rad);
+                    fourPrevCx = cx;
+                    fourPrevCy = cy;
+                    fourPrevRadius = rad;
+                    applyZoomLayoutNow();
+                    updateZoomButton();
+                    hudText.setText(String.format("%s | Zoom %.1fx (4 dedos)",
+                            peerName.isEmpty() ? "LiteDesk" : peerName, zoomViewport.getScale()));
+                    return true;
+                }
+
+                if (fourFingerZoomActive || maxPointers >= 4) {
+                    return true;
+                }
+
                 if (count >= 2) {
                     float cx = (event.getX(0) + event.getX(1)) * 0.5f;
                     float cy = (event.getY(0) + event.getY(1)) * 0.5f;
@@ -782,8 +840,10 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
                     if (now - lastMoveSentMs >= MOVE_THROTTLE_MS) {
                         lastMoveSentMs = now;
                         if (trackpadMode) {
-                            float scaleX = (float) remoteWidth / Math.max(1, surfaceView.getWidth()) * 1.35f;
-                            float scaleY = (float) remoteHeight / Math.max(1, surfaceView.getHeight()) * 1.35f;
+                            int viewW = Math.max(1, zoomViewport.getViewW() > 0 ? zoomViewport.getViewW() : surfaceView.getWidth());
+                            int viewH = Math.max(1, zoomViewport.getViewH() > 0 ? zoomViewport.getViewH() : surfaceView.getHeight());
+                            float scaleX = (float) remoteWidth / viewW * 1.35f;
+                            float scaleY = (float) remoteHeight / viewH * 1.35f;
                             int nx = clamp(cursorX + Math.round((x - lastX) * scaleX),
                                     displayOffsetX, displayOffsetX + remoteWidth - 1);
                             int ny = clamp(cursorY + Math.round((y - lastY) * scaleY),
@@ -804,6 +864,13 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 mainHandler.removeCallbacks(longPressRunnable);
+                if (fourFingerZoomActive || maxPointers >= 4) {
+                    zoomViewport.snapToUnitIfClose();
+                    applyZoomLayoutNow();
+                    updateZoomButton();
+                    fourFingerZoomActive = false;
+                    return true;
+                }
                 if (action == MotionEvent.ACTION_CANCEL) {
                     if (isLeftDown) {
                         session.sendMouseButton(InputProtocol.MOUSE_BUTTON_LEFT, false, cursorX, cursorY, null);
@@ -870,6 +937,33 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         return false;
     }
 
+    private static float[] computeMultiTouchStats(MotionEvent event, int count) {
+        float sumX = 0f;
+        float sumY = 0f;
+        for (int i = 0; i < count; i++) {
+            sumX += event.getX(i);
+            sumY += event.getY(i);
+        }
+        float cx = sumX / count;
+        float cy = sumY / count;
+        float sumDist = 0f;
+        for (int i = 0; i < count; i++) {
+            sumDist += (float) Math.hypot(event.getX(i) - cx, event.getY(i) - cy);
+        }
+        return new float[]{cx, cy, sumDist / count};
+    }
+
+    private void updateZoomButton() {
+        if (zoomBtn == null) return;
+        if (zoomViewport.isZoomed()) {
+            zoomBtn.setVisibility(View.VISIBLE);
+            zoomBtn.setText(String.format("Zoom %.1fx -> 1x", zoomViewport.getScale()));
+            zoomBtn.setBackgroundColor(Color.parseColor("#EF6C00"));
+        } else {
+            zoomBtn.setVisibility(View.GONE);
+        }
+    }
+
     private void updateLocalCursor(int x, int y) {
         cursorX = x;
         cursorY = y;
@@ -879,9 +973,13 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     }
 
     private int[] mapTouch(float tx, float ty) {
+        int viewW = zoomViewport.getViewW() > 0 ? zoomViewport.getViewW() : surfaceView.getWidth();
+        int viewH = zoomViewport.getViewH() > 0 ? zoomViewport.getViewH() : surfaceView.getHeight();
+        float localX = zoomViewport.getViewW() > 0 ? zoomViewport.toSurfaceLocalX(tx) : tx;
+        float localY = zoomViewport.getViewH() > 0 ? zoomViewport.toSurfaceLocalY(ty) : ty;
         return InputProtocol.mapSurfaceToRemote(
-                tx, ty,
-                surfaceView.getWidth(), surfaceView.getHeight(),
+                localX, localY,
+                viewW, viewH,
                 displayOffsetX, displayOffsetY,
                 remoteWidth, remoteHeight
         );
@@ -1001,7 +1099,9 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         surfaceReady = true;
         videoDecoder.setSurface(holder.getSurface());
-        applyAspectFit();
+        if (zoomViewport.getViewW() <= 0) {
+            applyAspectFit();
+        }
         if (sessionStarted && session != null && session.isRunning()
                 && !videoDecoder.hasRenderedOnCurrentSurface()) {
             scheduleAutoRefresh();
@@ -1016,36 +1116,47 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     }
 
     private void applyAspectFit() {
-        rootLayout.post(new Runnable() {
+        viewportLayer.post(new Runnable() {
             @Override
             public void run() {
-                int parentW = rootLayout.getWidth();
-                int parentH = rootLayout.getHeight();
-                if (parentW <= 0 || parentH <= 0 || remoteWidth <= 0 || remoteHeight <= 0) {
-                    return;
-                }
-                float scale = Math.min((float) parentW / remoteWidth, (float) parentH / remoteHeight);
-                int targetW = Math.round(remoteWidth * scale);
-                int targetH = Math.round(remoteHeight * scale);
-                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) surfaceView.getLayoutParams();
-                if (lp.width != targetW || lp.height != targetH) {
-                    lp.width = targetW;
-                    lp.height = targetH;
-                    lp.gravity = Gravity.CENTER;
-                    surfaceView.setLayoutParams(lp);
-                }
-                if (cursorOverlayView != null) {
-                    FrameLayout.LayoutParams clp = (FrameLayout.LayoutParams) cursorOverlayView.getLayoutParams();
-                    if (clp.width != targetW || clp.height != targetH) {
-                        clp.width = targetW;
-                        clp.height = targetH;
-                        clp.gravity = Gravity.CENTER;
-                        cursorOverlayView.setLayoutParams(clp);
-                    }
-                    cursorOverlayView.invalidate();
-                }
+                applyZoomLayoutNow();
             }
         });
+    }
+
+    private void applyZoomLayoutNow() {
+        int parentW = viewportLayer.getWidth();
+        int parentH = viewportLayer.getHeight();
+        if (parentW <= 0 || parentH <= 0 || remoteWidth <= 0 || remoteHeight <= 0) {
+            return;
+        }
+        zoomViewport.setBounds(parentW, parentH, remoteWidth, remoteHeight);
+        int targetW = zoomViewport.getViewW();
+        int targetH = zoomViewport.getViewH();
+        int left = zoomViewport.getViewLeft();
+        int top = zoomViewport.getViewTop();
+
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) surfaceView.getLayoutParams();
+        if (lp.width != targetW || lp.height != targetH || lp.leftMargin != left || lp.topMargin != top) {
+            lp.width = targetW;
+            lp.height = targetH;
+            lp.leftMargin = left;
+            lp.topMargin = top;
+            lp.gravity = Gravity.TOP | Gravity.LEFT;
+            surfaceView.setLayoutParams(lp);
+        }
+        if (cursorOverlayView != null) {
+            FrameLayout.LayoutParams clp = (FrameLayout.LayoutParams) cursorOverlayView.getLayoutParams();
+            if (clp.width != targetW || clp.height != targetH || clp.leftMargin != left || clp.topMargin != top) {
+                clp.width = targetW;
+                clp.height = targetH;
+                clp.leftMargin = left;
+                clp.topMargin = top;
+                clp.gravity = Gravity.TOP | Gravity.LEFT;
+                cursorOverlayView.setLayoutParams(clp);
+            }
+            cursorOverlayView.invalidate();
+        }
     }
 
     @Override
@@ -1074,7 +1185,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         this.cursorX = dx + width / 2;
         this.cursorY = dy + height / 2;
         if (baseConfig != null && peerName != null && !peerName.isEmpty()) {
-            SavedSessionStore.updateLabel(SessionActivity.this, baseConfig.target, peerName);
+            SavedSessionStore.updatePeerLabelIfNotCustom(SessionActivity.this, baseConfig.target, peerName);
         }
         runOnUiThread(new Runnable() {
             @Override

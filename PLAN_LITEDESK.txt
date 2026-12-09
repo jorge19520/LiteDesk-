@@ -1,185 +1,164 @@
 ================================================================================
-                        PLAN MAESTRO DEL PROYECTO: LITEDESK
+                        PLAN DE INGENIERIA DEL PROYECTO: LITEDESK
        Cliente ligero compatible con RustDesk para Android 4.4.2 (API 19)
 ================================================================================
 
 Proyecto:      LiteDesk
-Ubicacion:     C:\Users\Admin\Desktop\LiteDesk
-Objetivo:      Controlar tu PC con RustDesk oficial desde tu tablet antigua
-               Digiin / Ditecma / ZOWEE M1092R-1 (Android 4.4.2 KitKat),
-               sin instalar programas adicionales ni otro software remoto en tu PC.
-Compilacion:   100% automatizada en la nube con GitHub Actions (sin instalar
-               Android Studio, NDK ni Rust en tu PC local).
+Directorio:    C:\Users\Admin\Desktop\LiteDesk
+Proposito:     Cliente nativo de escritorio remoto compatible a nivel de protocolo
+               con servidores y clientes RustDesk oficiales, disenado para operar
+               con aceleracion por hardware en dispositivos Android 4.4.2 KitKat.
+Entorno build: Gradle 8.7 + Android Gradle Plugin 8.5.2 (compilacion reproducible
+               en pipeline CI/CD sobre Ubuntu con JDK 17 y Android SDK 34).
 
-Leyenda de avance:
-  [*] = Paso ya ejecutado y verificado
-  [ ] = Paso pendiente
-
---------------------------------------------------------------------------------
-1. HARDWARE Y ENTORNO REAL VERIFICADO (LEIDO DIRECTAMENTE DE TU TABLET POR SSH)
---------------------------------------------------------------------------------
-- Tablet:       ZOWEE / DITECMA M1092R-1 (version 1.0.2)
-- Sistema:      Android 4.4.2 (KOT49H, API 19), compilacion eng/test-keys
-- Kernel:       Linux 3.0.36+ (2015)
-- Procesador:   Rockchip rk3188+ / RK3188-T (Quad-Core ARMv7 armeabi-v7a)
-- RAM total:    2 GB (2097152 kB)
-- Decodificadores de video reales detectados en /etc/media_codecs.xml:
-    * H.264 / AVC por hardware: OMX.rk.video_decoder.avc y RkOn2Decoder
-    * VP8 (hardware/software):  RkOn2Decoder y OMX.google.vp8.decoder
-    * VP9 (software):           OMX.google.vp9.decoder
-    * HEVC:                     RkOn2Decoder
-- Herramientas ya presentes en tu PC:
-    * Git (C:\Program Files\Git\cmd\git.exe)
-    * JDK 21 (java / javac)
-    * OpenSSH nativo de Windows (ssh / scp hacia la tablet en 192.168.100.2:2222)
+Convencion de estado:
+  [*] = Tarea implementada y validada
+  [ ] = Tarea pendiente
 
 --------------------------------------------------------------------------------
-2. ARQUITECTURA TECNICA DE LITEDESK (DISENADA PARA ANDROID 4.4.2 SIN FLUTTER)
+1. ESPECIFICACIONES DE HARDWARE Y PLATAFORMA OBJETIVO
 --------------------------------------------------------------------------------
-Por que NO usamos Flutter ni el binario completo de RustDesk:
-  - Flutter 3.22+ y Android NDK r26+ eliminaron el soporte para Android 4.4.
-  - La app oficial exige API 22+, MediaProjection (API 21+) y GestureDescription
-    (API 24+), que no existen en Android 4.4.2.
-
-Como funcionara LiteDesk (APK ultraligero de ~2 a 4 MB):
-  1. Interfaz nativa en Java 8 para Android (minSdkVersion 19, targetSdk 28/34)
-     -> Cero Flutter, cero dependencias C/NDK fragiles en kernel 3.0.36+.
-  2. Protocolo oficial de RustDesk via Protobuf (protobuf-javalite):
-     -> Generado directo de message.proto y rendezvous.proto descargados de GitHub.
-  3. Enmarcado TCP exacto (BytesCodec):
-     -> Cabecera variable de 1 a 4 bytes little-endian identica a hbb_common.
-  4. Cifrado extremo a extremo compatible con RustDesk en Java puro:
-     -> NaCl crypto_box (X25519 + XSalsa20-Poly1305), crypto_secretbox con nonce
-        secuencial de 64 bits, verificacion Ed25519, BLAKE2b (kx_version 0 y 1)
-        y hash SHA-256 de contrasena.
-  5. Video acelerado por hardware (MediaCodec -> SurfaceView):
-     -> Solicita H.264 (y VP8 como respaldo) al PC y decodifica directo en el
-        chip Rockchip VPU (OMX.rk.video_decoder.avc) sin cargar el CPU.
-  6. Control interactivo completo:
-     -> Toques/gestos traducidos a MouseEvent y teclado Android a KeyEvent.
-  7. Alcance realista:
-     -> Direccion: Tablet -> PC (ver y controlar tu PC desde la tablet).
-     -> No requiere instalar nada adicional en tu PC: usa el RustDesk oficial
-        que ya tienes.
+- Dispositivo de referencia: ZOWEE / DITECMA M1092R-1 (rev 1.0.2)
+- Sistema operativo:         Android 4.4.2 KitKat (KOT49H, API Level 19)
+- Kernel:                    Linux 3.0.36+ (arquitectura ARMv7 armeabi-v7a)
+- SoC / Memoria:             Rockchip RK3188+ Quad-Core / 2 GB RAM / 1280x800
+- Pantallas multitactiles:   Controlador capacitivo con soporte jazzhand (5+ dedos)
+- Codecs de sistema (/etc/media_codecs.xml):
+    * Video H.264 / AVC (HW): OMX.rk.video_decoder.avc, RkOn2Decoder
+    * Video VP8 (HW/SW):      RkOn2Decoder, OMX.google.vp8.decoder
+    * Video VP9 (SW):         OMX.google.vp9.decoder
+    * Audio capture/playback: RK616 PCM / AudioTrack 48 kHz estereo
 
 --------------------------------------------------------------------------------
-3. PLAN DE EJECUCION PASO A PASO
+2. DECISIONES DE ARQUITECTURA TECNICA
 --------------------------------------------------------------------------------
-
-=== FASE 0: DIAGNOSTICO, CARPETA DEL PROYECTO Y REFERENCIAS OFICIALES ===
-[*] 0.1 Conectar por SSH a la tablet M1092R-1 y verificar hardware, CPU, RAM y
-        version real de Android (API 19, armeabi-v7a, kernel 3.0.36+).
-[*] 0.2 Inspeccionar /etc/media_codecs.xml en la tablet y confirmar soporte de
-        hardware para H.264 (OMX.rk.video_decoder.avc) y VP8 (RkOn2Decoder).
-[*] 0.3 Auditar herramientas locales en la PC (Git y JDK 21 presentes; definir
-        compilacion remota en GitHub Actions para no instalar SDK/NDK local).
-[*] 0.4 Crear carpeta del proyecto en el Escritorio:
-        C:\Users\Admin\Desktop\LiteDesk
-[*] 0.5 Descargar referencias reales del protocolo desde GitHub (rustdesk y
-        hbb_common) en ref_rustdesk/:
-        - protos/message.proto y protos/rendezvous.proto
-        - hbb_common_src/bytes_codec.rs, tcp.rs, udp.rs, config.rs
-        - rustdesk_src/client.rs, io_loop.rs, login_method.rs, common.rs
-[*] 0.6 Estructurar y guardar este plan maestro (PLAN_LITEDESK.txt) dentro de
-        la carpeta del proyecto.
-
-=== FASE 1: ESTRUCTURA ANDROID API 19 Y COMPILACION EN GITHUB ACTIONS ===
-[*] 1.1 Inicializar repositorio Git local en C:\Users\Admin\Desktop\LiteDesk
-        con .gitignore (excluyendo binarios temporales y claves privadas).
-[*] 1.2 Crear proyecto Gradle Android minimo compatible con API 19 (minSdk 19,
-        compileSdk 34, Java 8, protobuf-javalite, sin librerias que rompan 4.4).
-[*] 1.3 Integrar message.proto y rendezvous.proto en app/src/main/proto/ para
-        generar automaticamente las clases Java del protocolo RustDesk.
-[*] 1.4 Crear workflow .github/workflows/build.yml para compilar automaticamente
-        el APK en GitHub Actions (ubuntu-latest) y subirlo como Artifact.
-[*] 1.5 Vincular con tu repositorio en GitHub, subir la estructura inicial y
-        verificar el primer APK "Hola LiteDesk" compilado en GitHub e instalado
-        en tu tablet M1092R-1.
-
-=== FASE 2: NUCLEO DE RED, FRAMING Y CRIPTOGRAFIA RUSTDESK ===
-[*] 2.1 Implementar BytesCodec.java (framing variable de 1 a 4 bytes igual a
-        hbb_common/src/bytes_codec.rs) con pruebas unitarias JUnit.
-[*] 2.2 Implementar criptografia NaCl en Java puro (TweetNaCl: crypto_box,
-        crypto_secretbox, Ed25519, BLAKE2b para kx_version 0 y 1, SHA-256)
-        con pruebas unitarias validadas contra el algoritmo real de tcp.rs.
-[*] 2.3 Implementar FramedStream.java (socket TCP con TCP_NODELAY, cifrado y
-        descifrado de paquetes protobuf, keepalive / TestDelay).
-[*] 2.4 Implementar handshake de autenticacion completo:
-        SignedId -> PublicKey (intercambio de clave) -> Hash (salt + challenge)
-        -> LoginRequest (con OptionMessage) -> LoginResponse (PeerInfo/pantallas).
-
-=== FASE 3: HITO 1 (MVP) - CONEXION DIRECTA LAN + VIDEO POR HARDWARE ===
-[*] 3.1 Implementar negociacion de codec en OptionMessage / SupportedDecoding
-        (priorizar H.264 y VP8, desactivar audio en MVP, ajustar bitrate/FPS).
-[*] 3.2 Implementar VideoDecoder.java sobre android.media.MediaCodec (video/avc
-        con OMX.rk.video_decoder.avc y respaldo video/x-vnd.on2.vp8) dibujando
-        directo en un SurfaceView a pantalla completa.
-[*] 3.3 Procesar VideoFrame (h264s / vp8s), keyframes (SPS/PPS + IDR), cambios
-        de tamano, solicitud de refresh_video y confirmacion video_received.
-[*] 3.4 Compilar en GitHub Actions, transferir el APK a la tablet por SSH/SCP y
-        probar en vivo viendo el escritorio de tu PC por IP directa (puerto 21118).
-
-=== FASE 4: CONTROL REMOTO COMPLETO (MOUSE, GESTOS Y TECLADO) ===
-[*] 4.1 Implementar transformacion exacta de coordenadas tactiles del SurfaceView
-        (respetando proporcion, zoom y desplazamiento) a coordenadas del monitor.
-[*] 4.2 Implementar envio de MouseEvent:
-        - Toque corto: clic izquierdo
-        - Doble toque: doble clic
-        - Toque prolongado (o modo boton): clic derecho
-        - Arrastre: mover / arrastrar ventanas
-        - Dos dedos: rueda de desplazamiento (scroll)
-[*] 4.3 Crear barra flotante colapsable (teclado, clic derecho, Esc, Tab, Ctrl,
-        Alt, Win, Enter, Backspace, Ctrl+Alt+Del, cambiar monitor, desconectar).
-[*] 4.4 Implementar envio de KeyEvent (caracteres Unicode/ASCII y teclas de
-        control desde el teclado virtual de Android).
-[*] 4.5 Compilar en GitHub Actions y validar control completo del PC desde la
-        tablet M1092R-1.
-
-=== FASE 5: HITO 2 - CONEXION POR ID DE RUSTDESK (RENDEZVOUS + RELAY) ===
-[*] 5.1 Implementar cliente del servidor de ID (hbbs, puerto 21116 UDP/TCP)
-        usando rendezvous.proto (PunchHoleRequest, PunchHoleResponse,
-        FetchLocalAddr, RequestRelay, RelayResponse).
-[*] 5.2 Implementar tunel por servidor Relay (hbbr, puerto 21117 TCP) para poder
-        conectarte por ID de 9 digitos desde cualquier red / Internet.
-[*] 5.3 Anadir configuracion de servidores (publicos de RustDesk o servidor
-        propio: ID Server, Relay Server, Key) y lista de equipos recientes con
-        contrasena guardada por sesion.
-[*] 5.4 Compilar en GitHub Actions y probar conexion usando el ID de RustDesk
-        de tu PC (probado desde otra red externa via Relay).
-
-=== FASE 6: PULIDO, ESTABILIDAD Y EXTRAS (VERSION 1.1+) ===
-[*] 6.1 Portapapeles de texto bidireccional (Clipboard entre tablet y PC).
-[*] 6.2 Selector de calidad y FPS (Alta / Balanceada / Ahorro Wi-Fi 2.4 GHz) y
-        cambio entre multiples monitores (SwitchDisplay).
-[*] 6.3 Soporte opcional de audio remoto (AudioFrame Opus -> AudioTrack).
-[*] 6.4 Indicador de latencia (ms), puntero remoto visible del PC, tema morado,
-        menu centrado, boton Shift, doble clic ajustado, teclado sin apertura
-        automatica al iniciar, reconexion limpia y auto-refresco al volver.
-
-=== FASE 7: FIRMA FINAL, PRUEBAS Y PUBLICACION EN GITHUB ===
-[ ] 7.1 Configurar firma de compilacion Release en GitHub Actions (keystore
-        seguro mediante GitHub Secrets).
-[ ] 7.2 Pruebas de estabilidad continua en la tablet M1092R-1 (RAM, fluidez,
-        reconexion, bateria).
-[ ] 7.3 Publicar Release v1.0.0 en GitHub con el APK final, checksum SHA-256 y
-        manual breve de uso (README.md).
+1. Cliente nativo puro en Java 8 (minSdkVersion 19, compileSdk 34):
+   - Se descarta Flutter / NDK moderno debido a la perdida de compatibilidad con
+     API 19 y la ausencia de MediaProjection (API 21+) y GestureDescription
+     (API 24+) en Android 4.4.2.
+   - Sin dependencias de AndroidX ni artefactos que requieran bytecode mayor a
+     Java 8 o API >= 21 (sin java.lang.foreign ni sun.misc.Unsafe).
+2. Serializacion de protocolo binaria compatible con RustDesk:
+   - Compilacion directa de message.proto y rendezvous.proto mediante protoc
+     3.20.1 y runtime protobuf-javalite:3.20.1.
+   - Framing TCP de cabecera variable de 1 a 4 bytes little-endian identico
+     a hbb_common::codec::BytesCodec.
+3. Capa criptografica extremo a extremo en Java puro:
+   - NaCl crypto_box (Curve25519 + XSalsa20-Poly1305) y firmas Ed25519 con
+     tweetnacl-java.
+   - Generacion de subclaves direccionales con BLAKE2b (RFC 7693) para soporte
+     completo de kx_version 0 y kx_version 1.
+   - Derivacion y hash SHA-256 de credenciales (salt + challenge).
+4. Subsistema multimedia de baja latencia:
+   - Decodificacion H.264 por hardware (OMX.rk.video_decoder.avc) y respaldo
+     VP8/VP9 sobre android.media.MediaCodec con SurfaceView dedicado.
+   - Decodificacion de audio Opus en Java puro (concentus 1.0.1) acoplada a
+     android.media.AudioTrack con cola acotada anti-deriva.
 
 --------------------------------------------------------------------------------
-4. QUE NECESITO DE TI PARA ARRANCAR LA FASE 1 Y COMPILAR EN GITHUB
+3. REGISTRO DE TRABAJOS REALIZADOS PASO A PASO
 --------------------------------------------------------------------------------
-1. Cuenta/Repositorio en GitHub:
-   - Crea un repositorio vacio en GitHub llamado "LiteDesk" (recomendado:
-     publico para tener minutos gratuitos de GitHub Actions, o privado si
-     prefieres usar tu cuota gratuita mensual).
-   - Pasame solo la URL del repositorio (ej. https://github.com/TU_USUARIO/LiteDesk.git).
-     Cuando hagamos git push, Git abrira la ventana oficial del navegador para
-     iniciar sesion de forma segura (nunca pegues contrasenas ni tokens aqui).
-2. Para las pruebas del Hito 1 (Fase 3) en tu red local:
-   - Confirmar si en el RustDesk que ya tienes en tu PC puedes activar
-     "Habilitar acceso directo por IP" (Ajustes -> Seguridad, puerto 21118),
-     ya que nos permite probar video + control en minutos antes de sumar los
-     servidores de ID/Relay de la Fase 5.
-3. Revision de este plan:
-   - Lee este archivo y dime si quieres agregar, quitar o ajustar algo antes
-     de ejecutar la Fase 1.
+
+=== FASE 0: ANALISIS DE PLATAFORMA Y ESPECIFICACION DEL PROTOCOLO ===
+[*] 0.1 Relevamiento de capacidades de hardware en dispositivo M1092R-1 (CPU,
+        RAM, kernel ARMv7 y soporte multitactil capacitivo de 5+ puntos).
+[*] 0.2 Auditoria de decodificadores disponibles en /etc/media_codecs.xml
+        confirmando disponibilidad de OMX.rk.video_decoder.avc para H.264.
+[*] 0.3 Definicion de la matriz de compatibilidad API 19 (exclusiones de APIs
+        modernas de MediaCodec, AudioTrack, Long.compareUnsigned y temas Material).
+[*] 0.4 Estructuracion del directorio raiz del proyecto y separacion de modulos
+        (protocol, crypto, video, audio, data) y carpeta de referencia ref_rustdesk/.
+[*] 0.5 Integracion de definiciones oficiales de protocolo (message.proto,
+        rendezvous.proto) y trazado de implementaciones de referencia en Rust.
+[*] 0.6 Documentacion de especificaciones y cronograma de ejecucion en este plan.
+
+=== FASE 1: ESTRUCTURA BASE GRADLE, PROTOBUF Y PIPELINE CI/CD ===
+[*] 1.1 Inicializacion del repositorio Git con reglas de exclusion (.gitignore)
+        para artefactos locales, directorios de compilacion y material privado.
+[*] 1.2 Configuracion del proyecto Android Gradle (AGP 8.5.2, Gradle 8.7, Java 8,
+        minSdk 19, targetSdk 34) sin dependencias incompatibles con KitKat.
+[*] 1.3 Configuracion del plugin com.google.protobuf con generacion Java Lite
+        a partir de message.proto y rendezvous.proto.
+[*] 1.4 Implementacion del workflow de integracion continua (.github/workflows/build.yml)
+        con ejecucion de pruebas unitarias JUnit, ensamblado de APK, calculo de
+        checksum SHA-256 y publicacion automatica de artefactos y release debug.
+[*] 1.5 Provisionamiento de keystore de desarrollo determinista (app/debug.keystore)
+        y validacion del primer binario ejecutable con diagnostico de codecs en
+        Android 4.4.2.
+
+=== FASE 2: CAPA DE TRANSPORTE, FRAMING Y CRIPTOGRAFIA E2E ===
+[*] 2.1 Implementacion de BytesCodec.java (lectura y escritura de tramas de 1 a
+        4 bytes little-endian) validada con pruebas unitarias JUnit.
+[*] 2.2 Implementacion de Blake2b.java (RFC 7693) y RustDeskCrypto.java
+        (Ed25519, crypto_box, crypto_secretbox con nonces de 64 bits secuenciales,
+        kx_version 0/1 y hash de contrasenas SHA-256).
+[*] 2.3 Implementacion de FramedStream.java con TCP_NODELAY, buffers de flujo
+        dedicados, sincronizacion de envio y cifrado transparente por trama.
+[*] 2.4 Implementacion completa del handshake RustDesk en RustDeskSession.java:
+        SignedId -> PublicKey -> Hash -> LoginRequest (SupportedDecoding /
+        OptionMessage) -> LoginResponse (PeerInfo y geometria de monitores).
+
+=== FASE 3: MOTOR DE VIDEO POR HARDWARE Y SESION DIRECTA LAN ===
+[*] 3.1 Negociacion de capacidades de video (H.264 preferido, respaldo VP8/VP9)
+        y seleccion de perfiles de calidad en OptionMessage.
+[*] 3.2 Implementacion de VideoDecoder.java sobre MediaCodec con separacion de
+        unidades NAL Annex-B, inyeccion de SPS/PPS (csd-0/csd-1) y renderizado
+        directo en SurfaceView con relacion de aspecto adaptativa.
+[*] 3.3 Manejo de flujo de frames (H264s/VP8s/VP9s), espera segura de IDR y
+        envio de solicitudes Misc.refresh_video bajo demanda y ante cambios.
+[*] 3.4 Validacion funcional de transmision en tiempo real (1366x768 H.264 por
+        hardware sobre enlace directo TCP puerto 21118).
+
+=== FASE 4: SUBSISTEMA DE CONTROL REMOTO (MOUSE, GESTOS Y TECLADO) ===
+[*] 4.1 Implementacion de InputProtocol.java con mapeo bidireccional exacto entre
+        coordenadas de pantalla tactil y espacio de escritorio remoto.
+[*] 4.2 Implementacion de cola FIFO dedicada para eventos de entrada y traduccion
+        de gestos: toque simple, pulsacion larga (clic derecho / arrastre),
+        desplazamiento con dos dedos (scroll) y modo trackpad (Tactil / Mouse).
+[*] 4.3 Construccion de barra flotante colapsable con acceso directo a teclado,
+        clic derecho, cambio de monitor, refresco y combinaciones de control
+        (Esc, Tab, Ctrl, Alt, Win, Del, Enter, flechas y Ctrl+Alt+Del).
+[*] 4.4 Implementacion de barra inferior de teclado con detector de retroceso por
+        centinela (IME_FLAG_NO_EXTRACT_UI) para ingreso fluido de caracteres.
+[*] 4.5 Verificacion integral de entrada remota de mouse y teclado sobre el
+        escritorio anfitrion.
+
+=== FASE 5: CONECTIVIDAD GLOBAL POR ID (RENDEZVOUS + RELAY) ===
+[*] 5.1 Implementacion de RendezvousClient.java para resolucion de pares por ID
+        numerico mediante servidor hbbs (puerto 21116: PunchHoleRequest /
+        PunchHoleResponse) con verificacion de clave publica Ed25519.
+[*] 5.2 Implementacion de tunelizacion TCP a traves de servidor Relay hbbr
+        (puerto 21117: RequestRelay / RelayResponse) manteniendo cifrado E2E.
+[*] 5.3 Incorporacion de configuracion de servidor ID/Relay/Key personalizada y
+        modulo SavedSessionStore.java para persistencia local de sesiones con
+        contrasena individual por equipo.
+[*] 5.4 Validacion de conexion remota entre redes distintas utilizando ID de 9
+        digitos a traves de infraestructura Rendezvous y Relay.
+
+=== FASE 6: AUDIO, PUNTERO REMOTO, PERSISTENCIA, GESTOS Y ACABADO UI ===
+[*] 6.1 Sincronizacion bidireccional de portapapeles de texto plano
+        (Message.clipboard, ClipboardFormat.Text) y accion rapida "Pegar PC".
+[*] 6.2 Soporte de cambio de calidad de imagen, seleccion de codec y conmutacion
+        de monitores multiples en sesion (Misc.SwitchDisplay).
+[*] 6.3 Implementacion de AudioPlayer.java: recepcion de AudioFormat y paquetes
+        AudioFrame Opus decodificados en Java puro hacia AudioTrack (48 kHz) con
+        control de silencio en tiempo real independiente del volumen anfitrion.
+[*] 6.4 Indicador de latencia RTT (ms), recuperacion automatica de video ante
+        suspension/rotacion/segundo plano con reconexion limpia y superposicion
+        grafica CursorOverlayView.java sincronizada a escala del PC remoto.
+[*] 6.5 Refinamiento de usabilidad e interfaz: paleta visual en tonos morado e
+        icono launcher actualizado, supresion de apertura automatica de teclado
+        al inicio, Menu superior centrado con modificador sticky Shift, ajuste de
+        precision del doble toque en carpetas + boton "2x Clic", gestion de alias
+        visuales por sesion sin alterar credenciales, y modulo ZoomViewport.java
+        para zoom y desplazamiento local con gesto de cuatro dedos (1x a 4x) sin
+        impactar el escritorio remoto.
+
+=== FASE 7: EMPAQUETADO RELEASE, PRUEBAS EXTENDIDAS Y PUBLICACION ===
+[ ] 7.1 Configuracion de firma criptografica Release en GitHub Actions mediante
+        almacen seguro de secretos (GitHub Secrets).
+[ ] 7.2 Ejecucion de pruebas de estabilidad prolongada (uso de memoria,
+        reconexiones prolongadas por Relay, consumo energetico y rotacion).
+[ ] 7.3 Publicacion de Release v1.0.0 con binario firmado, suma de verificacion
+        SHA-256 y manual de usuario en README.md.
 ================================================================================

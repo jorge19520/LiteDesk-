@@ -10,8 +10,8 @@ import java.util.Comparator;
 import java.util.List;
 
 /**
- * Pure-Java persistent store for saved LiteDesk remote sessions and their passwords.
- * Avoids android.jar org.json stubs so serialization is 100% unit-testable on the JVM.
+ * Pure-Java persistent store for saved LiteDesk remote sessions, custom user labels,
+ * and per-session passwords. Avoids android.jar org.json stubs so unit tests run directly on JVM.
  */
 public final class SavedSessionStore {
 
@@ -30,6 +30,7 @@ public final class SavedSessionStore {
         public String relayServer;
         public String serverKey;
         public long lastConnectedMs;
+        public boolean customLabel;
 
         public SavedSession(
                 String target,
@@ -43,6 +44,23 @@ public final class SavedSessionStore {
                 String serverKey,
                 long lastConnectedMs
         ) {
+            this(target, label, password, qualityVal, codecVal, audio,
+                    idServer, relayServer, serverKey, lastConnectedMs, false);
+        }
+
+        public SavedSession(
+                String target,
+                String label,
+                String password,
+                int qualityVal,
+                int codecVal,
+                boolean audio,
+                String idServer,
+                String relayServer,
+                String serverKey,
+                long lastConnectedMs,
+                boolean customLabel
+        ) {
             this.target = safe(target).trim();
             this.label = safe(label).trim();
             this.password = safe(password);
@@ -53,6 +71,7 @@ public final class SavedSessionStore {
             this.relayServer = safe(relayServer).trim();
             this.serverKey = safe(serverKey).trim();
             this.lastConnectedMs = lastConnectedMs;
+            this.customLabel = customLabel;
         }
     }
 
@@ -72,7 +91,10 @@ public final class SavedSessionStore {
         prefs.edit().putString(KEY_SESSIONS, serialize(updated)).apply();
     }
 
-    public static void updateLabel(Context context, String target, String peerLabel) {
+    /**
+     * Updates the automatic peer hostname ONLY when the user has not set a custom name.
+     */
+    public static void updatePeerLabelIfNotCustom(Context context, String target, String peerLabel) {
         if (target == null || target.trim().isEmpty() || peerLabel == null || peerLabel.trim().isEmpty()) {
             return;
         }
@@ -81,9 +103,10 @@ public final class SavedSessionStore {
         List<SavedSession> list = deserialize(prefs.getString(KEY_SESSIONS, ""));
         boolean changed = false;
         for (SavedSession s : list) {
-            if (normalizeKey(s.target).equals(normTarget)) {
-                if (!peerLabel.trim().equals(s.label)) {
-                    s.label = peerLabel.trim();
+            if (normalizeKey(s.target).equals(normTarget) && !s.customLabel) {
+                String cleaned = peerLabel.trim();
+                if (!cleaned.equals(s.label)) {
+                    s.label = cleaned;
                     changed = true;
                 }
             }
@@ -91,6 +114,43 @@ public final class SavedSessionStore {
         if (changed) {
             prefs.edit().putString(KEY_SESSIONS, serialize(list)).apply();
         }
+    }
+
+    /**
+     * Sets or clears a user-chosen display name for a saved session without altering any credentials.
+     */
+    public static void rename(Context context, String target, String newName) {
+        if (target == null || target.trim().isEmpty()) return;
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        List<SavedSession> list = deserialize(prefs.getString(KEY_SESSIONS, ""));
+        List<SavedSession> updated = renameInList(list, target, newName);
+        prefs.edit().putString(KEY_SESSIONS, serialize(updated)).apply();
+    }
+
+    public static List<SavedSession> renameInList(List<SavedSession> list, String target, String newName) {
+        List<SavedSession> out = new ArrayList<SavedSession>(list.size());
+        String normTarget = normalizeKey(target);
+        String trimmed = newName == null ? "" : newName.trim();
+        for (SavedSession s : list) {
+            if (normalizeKey(s.target).equals(normTarget)) {
+                out.add(new SavedSession(
+                        s.target,
+                        trimmed,
+                        s.password,
+                        s.qualityVal,
+                        s.codecVal,
+                        s.audio,
+                        s.idServer,
+                        s.relayServer,
+                        s.serverKey,
+                        s.lastConnectedMs,
+                        !trimmed.isEmpty()
+                ));
+            } else {
+                out.add(s);
+            }
+        }
+        return out;
     }
 
     public static void delete(Context context, String target) {
@@ -111,10 +171,16 @@ public final class SavedSessionStore {
         List<SavedSession> out = new ArrayList<SavedSession>();
         String key = normalizeKey(entry.target);
         String keptLabel = entry.label;
+        boolean keptCustom = entry.customLabel;
         for (SavedSession s : existing) {
             if (normalizeKey(s.target).equals(key)) {
-                if ((keptLabel == null || keptLabel.isEmpty()) && s.label != null && !s.label.isEmpty()) {
-                    keptLabel = s.label;
+                if (!keptCustom) {
+                    if (s.customLabel && !s.label.isEmpty()) {
+                        keptLabel = s.label;
+                        keptCustom = true;
+                    } else if (keptLabel.isEmpty() && !s.label.isEmpty()) {
+                        keptLabel = s.label;
+                    }
                 }
             } else {
                 out.add(s);
@@ -130,7 +196,8 @@ public final class SavedSessionStore {
                 entry.idServer,
                 entry.relayServer,
                 entry.serverKey,
-                entry.lastConnectedMs
+                entry.lastConnectedMs,
+                keptCustom
         );
         out.add(0, merged);
         Collections.sort(out, new Comparator<SavedSession>() {
@@ -170,7 +237,8 @@ public final class SavedSessionStore {
                     .append(enc(s.idServer)).append('|')
                     .append(enc(s.relayServer)).append('|')
                     .append(enc(s.serverKey)).append('|')
-                    .append(s.lastConnectedMs);
+                    .append(s.lastConnectedMs).append('|')
+                    .append(s.customLabel ? '1' : '0');
         }
         return sb.toString();
     }
@@ -195,7 +263,8 @@ public final class SavedSessionStore {
                 String relS = dec(p[7]);
                 String keyS = dec(p[8]);
                 long ts = Long.parseLong(p[9]);
-                list.add(new SavedSession(target, label, pw, q, c, aud, idS, relS, keyS, ts));
+                boolean custom = p.length >= 11 && "1".equals(p[10]);
+                list.add(new SavedSession(target, label, pw, q, c, aud, idS, relS, keyS, ts, custom));
             } catch (Exception ignored) {
             }
         }

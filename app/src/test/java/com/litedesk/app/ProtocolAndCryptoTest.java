@@ -267,6 +267,49 @@ public class ProtocolAndCryptoTest {
         MessageOuterClass.Message wheelShift =
                 com.litedesk.app.protocol.InputProtocol.buildMouseWheel(0, 1, shiftOnly);
         assertEquals(MessageOuterClass.ControlKey.Shift, wheelShift.getMouseEvent().getModifiers(0));
+
+        // Verify renaming preserves password/credentials and prevents automatic hostname overwrite
+        list = SavedSessionStore.renameInList(list, "123456789", "PC Oficina");
+        assertEquals("PC Oficina", list.get(0).label);
+        assertTrue(list.get(0).customLabel);
+        assertEquals("nuevaClave", list.get(0).password);
+        list = SavedSessionStore.upsertList(list, new SavedSession(
+                "123 456 789", "", "nuevaClave",
+                2, 4, true, "rs-ny.rustdesk.com", "", "", 4000L
+        ), 10);
+        assertEquals("PC Oficina", list.get(0).label);
+        assertTrue(list.get(0).customLabel);
+    }
+
+    @Test
+    public void testFourFingerZoomViewportAndTouchMapping() {
+        com.litedesk.app.video.ZoomViewport zv = new com.litedesk.app.video.ZoomViewport();
+        zv.setBounds(1280, 800, 1366, 768);
+        assertEquals(1.0f, zv.getScale(), 0.001f);
+        assertFalse(zv.isZoomed());
+        assertEquals(1280, zv.getViewW());
+        assertEquals(720, zv.getViewH());
+        assertEquals(0, zv.getViewLeft());
+        assertEquals(40, zv.getViewTop());
+
+        // Spread 4 fingers outwards from center (640, 400): radius 100 -> 130 => zoom ~1.3x
+        zv.applyFourFingerTransform(640f, 400f, 100f, 640f, 400f, 130f);
+        assertTrue(zv.isZoomed());
+        assertEquals(1.3f, zv.getScale(), 0.02f);
+        assertEquals(Math.round(1280f * 1.3f), zv.getViewW());
+
+        // Touch at exact center (640, 400) after zooming around center must map back to PC center
+        float localX = zv.toSurfaceLocalX(640f);
+        float localY = zv.toSurfaceLocalY(400f);
+        int[] rc = com.litedesk.app.protocol.InputProtocol.mapSurfaceToRemote(
+                localX, localY, zv.getViewW(), zv.getViewH(), 0, 0, 1366, 768);
+        assertTrue(Math.abs(rc[0] - 683) <= 2);
+        assertTrue(Math.abs(rc[1] - 384) <= 2);
+
+        zv.reset();
+        assertEquals(1.0f, zv.getScale(), 0.001f);
+        assertEquals(0, zv.getViewLeft());
+        assertEquals(40, zv.getViewTop());
     }
 
     private static byte[] hexToBytes(String s) {

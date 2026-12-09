@@ -1,7 +1,9 @@
 package com.litedesk.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
@@ -53,6 +55,7 @@ public class MainActivity extends Activity {
     private static final String COL_LOG_BG = "#0A0712";
 
     private LinearLayout root;
+    private EditText aliasInput;
     private EditText targetInput;
     private EditText passwordInput;
     private CheckBox rememberPwCheck;
@@ -91,14 +94,14 @@ public class MainActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("LiteDesk v0.6");
+        title.setText("LiteDesk v0.7");
         title.setTextColor(Color.parseColor("#CE93D8"));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Cliente ligero RustDesk: IP directa o ID de 9 digitos + Audio + Puntero");
+        subtitle.setText("Cliente ligero RustDesk: Sesiones con alias + Zoom 4 dedos + Audio + Puntero");
         subtitle.setTextColor(Color.parseColor("#C5B3DF"));
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         subtitle.setPadding(0, dp(3), 0, dp(12));
@@ -125,6 +128,15 @@ public class MainActivity extends Activity {
         sessionsListContainer.setOrientation(LinearLayout.VERTICAL);
         sessionsSection.addView(sessionsListContainer);
         root.addView(sessionsSection, ssLp);
+
+        // Custom display label (optional, does not alter credentials)
+        root.addView(makeLabel("Nombre para identificar esta sesion (opcional):"));
+        aliasInput = makeInput(
+                prefs.getString("last_alias", ""),
+                "Ej. PC Oficina, Lap Casa (solo visual)",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        );
+        root.addView(aliasInput, inputParams());
 
         // Target input (IP:port OR RustDesk ID)
         root.addView(makeLabel("IP del PC (red local) o ID de RustDesk (9 digitos):"));
@@ -373,6 +385,17 @@ public class MainActivity extends Activity {
 
             card.addView(infoCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
+            Button renameBtn = makeSmallBtn("Nombre", COL_SECONDARY, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    promptRenameSession(entry);
+                }
+            });
+            LinearLayout.LayoutParams rnLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(34));
+            rnLp.leftMargin = dp(6);
+            card.addView(renameBtn, rnLp);
+
             Button goBtn = makeSmallBtn("Conectar", COL_PRIMARY_BRIGHT, new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -382,7 +405,7 @@ public class MainActivity extends Activity {
             });
             LinearLayout.LayoutParams goLp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, dp(34));
-            goLp.leftMargin = dp(8);
+            goLp.leftMargin = dp(6);
             card.addView(goBtn, goLp);
 
             Button delBtn = makeSmallBtn("X", "#4A1B3D", new View.OnClickListener() {
@@ -400,7 +423,47 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void promptRenameSession(final SavedSession entry) {
+        final EditText input = makeInput(
+                entry.label,
+                "Nombre visual (ej. PC Trabajo, Casa)",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        );
+        input.setSelection(input.getText().length());
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(10), dp(16), dp(4));
+        box.addView(input);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Nombre de sesion")
+                .setMessage("Identificador para " + entry.target + " (no cambia credenciales):")
+                .setView(box)
+                .setPositiveButton("Guardar", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        String newName = input.getText().toString().trim();
+                        SavedSessionStore.rename(MainActivity.this, entry.target, newName);
+                        if (SavedSessionStore.normalizeKey(targetInput.getText().toString())
+                                .equals(SavedSessionStore.normalizeKey(entry.target))) {
+                            aliasInput.setText(newName);
+                        }
+                        refreshSavedSessions();
+                        clearInputFocusAndHideKeyboard();
+                    }
+                })
+                .setNegativeButton("Cancelar", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        clearInputFocusAndHideKeyboard();
+                    }
+                })
+                .show();
+    }
+
     private void applySavedSession(SavedSession entry) {
+        aliasInput.setText(entry.customLabel ? entry.label : "");
         targetInput.setText(entry.target);
         passwordInput.setText(entry.password);
         rememberPwCheck.setChecked(!entry.password.isEmpty());
@@ -428,6 +491,7 @@ public class MainActivity extends Activity {
     }
 
     private void launchSession() {
+        String alias = aliasInput.getText().toString().trim();
         String raw = targetInput.getText().toString().trim();
         if (raw.isEmpty()) {
             appendLog("ERROR: Escribe la IP de tu PC o tu ID de RustDesk.");
@@ -451,6 +515,7 @@ public class MainActivity extends Activity {
                 : MessageOuterClass.SupportedDecoding.PreferCodec.H264_VALUE;
 
         SharedPreferences.Editor ed = getSharedPreferences(PREFS, MODE_PRIVATE).edit();
+        ed.putString("last_alias", alias);
         ed.putString("last_host", raw);
         ed.putBoolean("remember_pw", remember);
         ed.putBoolean("enable_audio", audio);
@@ -465,8 +530,8 @@ public class MainActivity extends Activity {
         ed.apply();
 
         SavedSessionStore.saveOrUpdate(this, new SavedSession(
-                raw, "", remember ? pw : "", qualityVal, codecVal, audio,
-                idSrv, relaySrv, srvKey, System.currentTimeMillis()
+                raw, alias, remember ? pw : "", qualityVal, codecVal, audio,
+                idSrv, relaySrv, srvKey, System.currentTimeMillis(), !alias.isEmpty()
         ));
 
         clearInputFocusAndHideKeyboard();
@@ -530,10 +595,10 @@ public class MainActivity extends Activity {
 
     private void runSelfCheck() {
         StringBuilder sb = new StringBuilder();
-        sb.append("=== LiteDesk v0.6 listo ===\n");
+        sb.append("=== LiteDesk v0.7 listo ===\n");
         sb.append(" * Red local: escribe IP:21118 (ej. 192.168.100.39:21118)\n");
         sb.append(" * Internet/NAT: escribe tu ID RustDesk de 9 digitos\n");
-        sb.append(" * Sesiones guardadas con clave + Audio + Puntero + Shift\n\n");
+        sb.append(" * Alias por sesion + Zoom local 4 dedos + Audio + Puntero + Shift\n\n");
         sb.append("Equipo: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
                 .append(" | Android ").append(Build.VERSION.RELEASE)
                 .append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
