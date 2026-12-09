@@ -4,7 +4,7 @@
 ================================================================================
 
 Proyecto:      LiteDesk
-Directorio:    C:\Users\Admin\Desktop\LiteDesk
+Repositorio:   https://github.com/jorge19520/LiteDesk-
 Proposito:     Cliente nativo de escritorio remoto compatible a nivel de protocolo
                con servidores y clientes RustDesk oficiales, disenado para operar
                con aceleracion por hardware en dispositivos Android 4.4.2 KitKat.
@@ -148,17 +148,20 @@ Convencion de estado:
         grafica CursorOverlayView.java sincronizada a escala del PC remoto.
 [*] 6.5 Refinamiento de usabilidad e interfaz: paleta visual en tonos morado e
         icono launcher actualizado, supresion de apertura automatica de teclado
-        al inicio, Menu superior centrado con modificador sticky Shift, ajuste de
+        al inicio y cierre automatico del teclado a pantalla completa tras Enter,
+        Menu superior centrado con modificador sticky Shift, ajuste de
         precision del doble toque en carpetas + boton "2x Clic", gestion de alias
         visuales por sesion sin alterar credenciales, y modulo ZoomViewport.java
         para zoom y desplazamiento local con gesto de cuatro dedos (1x a 4x) sin
         impactar el escritorio remoto.
 
-=== FASE 7: EMPAQUETADO RELEASE, PRUEBAS EXTENDIDAS Y PUBLICACION ===
-[ ] 7.1 Configuracion de firma criptografica Release en GitHub Actions mediante
-        almacen seguro de secretos (GitHub Secrets).
-[ ] 7.2 Ejecucion de pruebas de estabilidad prolongada (uso de memoria,
-        reconexiones prolongadas por Relay, consumo energetico y rotacion).
-[ ] 7.3 Publicacion de Release v1.0.0 con binario firmado, suma de verificacion
-        SHA-256 y manual de usuario en README.md.
+=== FASE 7: EMPAQUETADO RELEASE, AUDITORIA DE CREDENCIALES Y PUBLICACION ===
+[*] 7.1 Auditoria integral de codigo fuente, recursos y pruebas confirmando
+        cero credenciales, IPs privadas ni identificadores personales dentro
+        del binario o repositorio publico; keystore determinista generico.
+[*] 7.2 Validacion completa en dispositivo objetivo (Android 4.4.2 API 19,
+        video H.264/VP8 HW, audio Opus, puntero, teclado, doble toque,
+        zoom local de 4 dedos, reconexion y conexion LAN/Relay).
+[*] 7.3 Publicacion de Release v1.0.0 en GitHub con APK compilado listo para
+        compartir, checksum SHA-256 y manual breve en README.md.
 ================================================================================

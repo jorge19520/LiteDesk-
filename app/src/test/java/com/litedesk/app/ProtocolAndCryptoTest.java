@@ -45,16 +45,19 @@ public class ProtocolAndCryptoTest {
 
     @Test
     public void testBytesCodecRealRustDeskHashFrame() throws Exception {
-        // Real 45-byte frame captured from RustDesk PC server port 21118
-        byte[] realWire = hexToBytes(
-                "b04a2a0a2066777373653974336369637a64336b663777776a7a6d766b73387969713561741206686371673970"
-        );
-        byte[] payload = BytesCodec.readFrame(new ByteArrayInputStream(realWire));
-        assertEquals(44, payload.length);
+        MessageOuterClass.Message synthetic = MessageOuterClass.Message.newBuilder()
+                .setHash(MessageOuterClass.Hash.newBuilder()
+                        .setSalt("examplesalt1234567890abcdef12345")
+                        .setChallenge("chal99")
+                        .build())
+                .build();
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        BytesCodec.writeFrame(baos, synthetic.toByteArray());
+        byte[] payload = BytesCodec.readFrame(new ByteArrayInputStream(baos.toByteArray()));
         MessageOuterClass.Message msg = MessageOuterClass.Message.parseFrom(payload);
         assertTrue(msg.hasHash());
-        assertEquals("fwsse9t3ciczd3kf7wwjzmvks8yiq5at", msg.getHash().getSalt());
-        assertEquals("hcqg9p", msg.getHash().getChallenge());
+        assertEquals("examplesalt1234567890abcdef12345", msg.getHash().getSalt());
+        assertEquals("chal99", msg.getHash().getChallenge());
     }
 
     @Test
@@ -179,8 +182,8 @@ public class ProtocolAndCryptoTest {
         assertEquals(960, decodedSamples); // 20ms @ 48kHz = 960 samples/channel
 
         // Rendezvous address detection and RS_PUB_KEY Base64 decoding
-        assertTrue(com.litedesk.app.protocol.RendezvousClient.isDirectAddress("192.168.100.39:21118"));
-        assertTrue(com.litedesk.app.protocol.RendezvousClient.isDirectAddress("192.168.100.39"));
+        assertTrue(com.litedesk.app.protocol.RendezvousClient.isDirectAddress("192.168.1.50:21118"));
+        assertTrue(com.litedesk.app.protocol.RendezvousClient.isDirectAddress("192.168.1.50"));
         assertFalse(com.litedesk.app.protocol.RendezvousClient.isDirectAddress("123 456 789"));
         assertFalse(com.litedesk.app.protocol.RendezvousClient.isDirectAddress("987654321"));
         assertEquals("123456789", com.litedesk.app.protocol.RendezvousClient.normalizePeerId("123 456 789"));
@@ -240,7 +243,7 @@ public class ProtocolAndCryptoTest {
     public void testSavedSessionStoreAndShiftModifiers() {
         List<SavedSession> list = new ArrayList<SavedSession>();
         list = SavedSessionStore.upsertList(list, new SavedSession(
-                "192.168.100.39:21118", "desktop-pc", "pass|with:chars\n123",
+                "192.168.1.50:21118", "desktop-pc", "pass|with:chars\n123",
                 1, 2, true, "", "", "", 1000L
         ), 10);
         list = SavedSessionStore.upsertList(list, new SavedSession(

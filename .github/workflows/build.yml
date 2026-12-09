@@ -3,6 +3,7 @@ name: Build LiteDesk APK
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   workflow_dispatch:
 
 permissions:
@@ -33,7 +34,7 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           fi
 
-      - name: Run unit tests and build Debug APK
+      - name: Run unit tests and build APK
         run: gradle testDebugUnitTest assembleDebug --stacktrace
 
       - name: Prepare APK and SHA-256 checksum
@@ -41,18 +42,21 @@ jobs:
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk dist/LiteDesk-debug.apk
           (cd dist && sha256sum LiteDesk-debug.apk > LiteDesk-debug.apk.sha256)
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+            cp app/build/outputs/apk/debug/app-debug.apk "dist/LiteDesk-${TAG_NAME}.apk"
+            (cd dist && sha256sum "LiteDesk-${TAG_NAME}.apk" > "LiteDesk-${TAG_NAME}.apk.sha256")
+          fi
           ls -lh dist/
-          cat dist/LiteDesk-debug.apk.sha256
+          cat dist/*.sha256
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LiteDesk-debug-apk
-          path: |
-            dist/LiteDesk-debug.apk
-            dist/LiteDesk-debug.apk.sha256
+          name: LiteDesk-apk
+          path: dist/*
 
-      - name: Publish rolling debug release
+      - name: Publish rolling debug release on main
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -61,7 +65,22 @@ jobs:
             gh release upload latest-debug dist/LiteDesk-debug.apk dist/LiteDesk-debug.apk.sha256 --clobber
           else
             gh release create latest-debug dist/LiteDesk-debug.apk dist/LiteDesk-debug.apk.sha256 \
-              --title "LiteDesk Debug (Latest Build)" \
+              --title "LiteDesk Latest Build" \
               --notes "Compilacion automatica para Android 4.4.2+ (API 19)." \
               --prerelease
+          fi
+
+      - name: Publish tagged release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG_NAME="${GITHUB_REF#refs/tags/}"
+          NOTES="LiteDesk ${TAG_NAME} para Android 4.4.2+ (API 19): H.264/VP8 por hardware, audio Opus en vivo, cifrado E2E compatible con RustDesk, puntero remoto, sesiones guardadas con alias, Shift/Ctrl/Alt y zoom local de 4 dedos."
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "dist/LiteDesk-${TAG_NAME}.apk" "dist/LiteDesk-${TAG_NAME}.apk.sha256" --clobber
+          else
+            gh release create "$TAG_NAME" "dist/LiteDesk-${TAG_NAME}.apk" "dist/LiteDesk-${TAG_NAME}.apk.sha256" \
+              --title "LiteDesk ${TAG_NAME}" \
+              --notes "$NOTES"
           fi

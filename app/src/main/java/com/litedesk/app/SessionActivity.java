@@ -563,13 +563,24 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
                 if (current.length() == 0) {
                     session.sendControlKeyTap(MessageOuterClass.ControlKey.Backspace, consumeModifiers());
                     resetSentinel();
-                } else if (current.startsWith(SENTINEL) && current.length() > SENTINEL.length()) {
-                    String typed = current.substring(SENTINEL.length());
-                    session.sendText(typed, consumeModifiers());
-                    resetSentinel();
-                } else if (!SENTINEL.equals(current)) {
-                    session.sendText(current, consumeModifiers());
-                    resetSentinel();
+                } else {
+                    String typed = current.startsWith(SENTINEL)
+                            ? current.substring(SENTINEL.length())
+                            : current;
+                    if (typed.indexOf('\n') >= 0) {
+                        String beforeEnter = typed.replace("\r", "").replace("\n", "");
+                        if (!beforeEnter.isEmpty()) {
+                            session.sendText(beforeEnter, consumeModifiers());
+                        }
+                        session.sendControlKeyTap(MessageOuterClass.ControlKey.Return, consumeModifiers());
+                        resetSentinel();
+                        hideKeyboard();
+                    } else if (!typed.isEmpty()) {
+                        session.sendText(typed, consumeModifiers());
+                        resetSentinel();
+                    } else if (!SENTINEL.equals(current)) {
+                        resetSentinel();
+                    }
                 }
             }
         });
@@ -577,9 +588,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         keyboardInput.setOnEditorActionListener(new TextView.OnEditorActionListener() {
             @Override
             public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
-                if (session != null) {
-                    session.sendControlKeyTap(MessageOuterClass.ControlKey.Return, consumeModifiers());
-                }
+                submitEnterAndCloseKeyboard();
                 return true;
             }
         });
@@ -589,7 +598,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
             public boolean onKey(View v, int keyCode, KeyEvent event) {
                 if (event.getAction() == KeyEvent.ACTION_DOWN && session != null) {
                     if (keyCode == KeyEvent.KEYCODE_ENTER) {
-                        session.sendControlKeyTap(MessageOuterClass.ControlKey.Return, consumeModifiers());
+                        submitEnterAndCloseKeyboard();
                         return true;
                     } else if (keyCode == KeyEvent.KEYCODE_DEL) {
                         session.sendControlKeyTap(MessageOuterClass.ControlKey.Backspace, consumeModifiers());
@@ -615,9 +624,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         keyboardBar.addView(makeToolBtn("Enter", COL_BTN_ACTIVE, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (session != null) {
-                    session.sendControlKeyTap(MessageOuterClass.ControlKey.Return, consumeModifiers());
-                }
+                submitEnterAndCloseKeyboard();
             }
         }), btnParams(6));
 
@@ -656,13 +663,33 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         }
     }
 
+    private void submitEnterAndCloseKeyboard() {
+        if (keyboardBar == null || keyboardBar.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        if (session != null) {
+            session.sendControlKeyTap(MessageOuterClass.ControlKey.Return, consumeModifiers());
+        }
+        resetSentinel();
+        hideKeyboard();
+    }
+
     private void hideKeyboard() {
         keyboardBar.setVisibility(View.GONE);
+        keyboardInput.clearFocus();
         InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
         if (imm != null) {
             imm.hideSoftInputFromWindow(keyboardInput.getWindowToken(), 0);
         }
         enterImmersive();
+        mainHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!userExiting && keyboardBar != null && keyboardBar.getVisibility() != View.VISIBLE) {
+                    enterImmersive();
+                }
+            }
+        }, 120L);
     }
 
     private Button makeToolBtn(String label, String bgHex, View.OnClickListener click) {

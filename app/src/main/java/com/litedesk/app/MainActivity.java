@@ -94,7 +94,7 @@ public class MainActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("LiteDesk v0.7");
+        title.setText("LiteDesk v1.0");
         title.setTextColor(Color.parseColor("#CE93D8"));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -138,11 +138,11 @@ public class MainActivity extends Activity {
         );
         root.addView(aliasInput, inputParams());
 
-        // Target input (IP:port OR RustDesk ID)
+        // Target input (IP:port OR RustDesk ID) - never pre-populated with any private host
         root.addView(makeLabel("IP del PC (red local) o ID de RustDesk (9 digitos):"));
         targetInput = makeInput(
-                prefs.getString("last_host", "192.168.100.39:21118"),
-                "Ej. 192.168.100.39:21118  o  123 456 789",
+                prefs.getString("last_host", ""),
+                "Ej. 192.168.1.50:21118  o  123 456 789",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI
         );
         root.addView(targetInput, inputParams());
@@ -595,8 +595,8 @@ public class MainActivity extends Activity {
 
     private void runSelfCheck() {
         StringBuilder sb = new StringBuilder();
-        sb.append("=== LiteDesk v0.7 listo ===\n");
-        sb.append(" * Red local: escribe IP:21118 (ej. 192.168.100.39:21118)\n");
+        sb.append("=== LiteDesk v1.0 listo ===\n");
+        sb.append(" * Red local: escribe IP:21118 (ej. 192.168.1.50:21118)\n");
         sb.append(" * Internet/NAT: escribe tu ID RustDesk de 9 digitos\n");
         sb.append(" * Alias por sesion + Zoom local 4 dedos + Audio + Puntero + Shift\n\n");
         sb.append("Equipo: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)

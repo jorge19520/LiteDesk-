@@ -11,8 +11,8 @@ android {
         applicationId "com.litedesk.app"
         minSdk 19
         targetSdk 34
-        versionCode 8
-        versionName "0.7.0-zoom-alias"
+        versionCode 10
+        versionName "1.0.0"
     }
 
     signingConfigs {
