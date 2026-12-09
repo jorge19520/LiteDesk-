@@ -218,8 +218,40 @@ public class RustDeskSession {
         enqueueSend(InputProtocol.buildMouseButton(button, false, x, y, m));
     }
 
+    public void sendMouseDoubleClick(final int x, final int y, List<MessageOuterClass.ControlKey> mods) {
+        final List<MessageOuterClass.ControlKey> m = copyMods(mods);
+        if (!running || stream == null) return;
+        try {
+            sendExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    FramedStream s = stream;
+                    if (s == null || !running) return;
+                    try {
+                        s.send(InputProtocol.buildMouseMove(x, y));
+                        s.send(InputProtocol.buildMouseButton(InputProtocol.MOUSE_BUTTON_LEFT, true, x, y, m));
+                        s.send(InputProtocol.buildMouseButton(InputProtocol.MOUSE_BUTTON_LEFT, false, x, y, m));
+                        try {
+                            Thread.sleep(45);
+                        } catch (InterruptedException ignored) {
+                        }
+                        if (!running) return;
+                        s.send(InputProtocol.buildMouseButton(InputProtocol.MOUSE_BUTTON_LEFT, true, x, y, m));
+                        s.send(InputProtocol.buildMouseButton(InputProtocol.MOUSE_BUTTON_LEFT, false, x, y, m));
+                    } catch (IOException ignored) {
+                    }
+                }
+            });
+        } catch (Exception ignored) {
+        }
+    }
+
     public void sendMouseWheel(int dx, int dy) {
         enqueueSend(InputProtocol.buildMouseWheel(dx, dy));
+    }
+
+    public void sendMouseWheel(int dx, int dy, List<MessageOuterClass.ControlKey> mods) {
+        enqueueSend(InputProtocol.buildMouseWheel(dx, dy, copyMods(mods)));
     }
 
     public void sendText(String text, List<MessageOuterClass.ControlKey> mods) {

@@ -1,6 +1,7 @@
 package com.litedesk.app;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
@@ -10,8 +11,12 @@ import android.media.MediaCodecList;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -21,21 +26,33 @@ import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 
+import com.litedesk.app.data.SavedSessionStore;
+import com.litedesk.app.data.SavedSessionStore.SavedSession;
 import com.litedesk.app.protocol.RendezvousClient;
 
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.List;
 
 import hbb.MessageOuterClass;
 
 /**
- * LiteDesk v0.5 (Phase 6 Polish: Auto-Refresh on Resume + Remote PC Cursor + Audio + ID):
+ * LiteDesk v0.6 (Purple Theme + Saved Sessions w/ Passwords + No Auto-Keyboard):
  * Supports both LAN Direct IP (IP:21118) and global 9-digit RustDesk IDs via Rendezvous/Relay.
  */
 public class MainActivity extends Activity {
 
     private static final String PREFS = "litedesk_prefs";
 
+    private static final String COL_BG = "#100B1C";
+    private static final String COL_CARD = "#1B132E";
+    private static final String COL_INPUT = "#251A3E";
+    private static final String COL_PRIMARY = "#7B1FA2";
+    private static final String COL_PRIMARY_BRIGHT = "#8E24AA";
+    private static final String COL_SECONDARY = "#312252";
+    private static final String COL_LOG_BG = "#0A0712";
+
+    private LinearLayout root;
     private EditText targetInput;
     private EditText passwordInput;
     private CheckBox rememberPwCheck;
@@ -46,37 +63,68 @@ public class MainActivity extends Activity {
     private EditText idServerInput;
     private EditText relayServerInput;
     private EditText serverKeyInput;
+    private LinearLayout sessionsSection;
+    private LinearLayout sessionsListContainer;
     private TextView logView;
     private Button testBtn;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        getWindow().setSoftInputMode(
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                        | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        );
 
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.parseColor("#11161D"));
+        scroll.setBackgroundColor(Color.parseColor(COL_BG));
+        scroll.setDescendantFocusability(ScrollView.FOCUS_BEFORE_DESCENDANTS);
 
-        LinearLayout root = new LinearLayout(this);
+        root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(20);
+        root.setFocusable(true);
+        root.setFocusableInTouchMode(true);
+        int pad = dp(18);
         root.setPadding(pad, pad, pad, pad);
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("LiteDesk v0.5.1 (Video + Audio + Cursor)");
-        title.setTextColor(Color.parseColor("#4FC3F7"));
+        title.setText("LiteDesk v0.6");
+        title.setTextColor(Color.parseColor("#CE93D8"));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Cliente ligero RustDesk: IP directa o ID de 9 digitos + Audio + Puntero PC");
-        subtitle.setTextColor(Color.parseColor("#B0BEC5"));
-        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        subtitle.setPadding(0, dp(4), 0, dp(14));
+        subtitle.setText("Cliente ligero RustDesk: IP directa o ID de 9 digitos + Audio + Puntero");
+        subtitle.setTextColor(Color.parseColor("#C5B3DF"));
+        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        subtitle.setPadding(0, dp(3), 0, dp(12));
         root.addView(subtitle);
+
+        // Saved sessions section (shown when user has previous connections)
+        sessionsSection = new LinearLayout(this);
+        sessionsSection.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams ssLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        ssLp.bottomMargin = dp(12);
+
+        TextView sessionsTitle = new TextView(this);
+        sessionsTitle.setText("Sesiones guardadas (toca para cargar o conectar):");
+        sessionsTitle.setTextColor(Color.parseColor("#E1BEE7"));
+        sessionsTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        sessionsTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        sessionsTitle.setPadding(0, 0, 0, dp(6));
+        sessionsSection.addView(sessionsTitle);
+
+        sessionsListContainer = new LinearLayout(this);
+        sessionsListContainer.setOrientation(LinearLayout.VERTICAL);
+        sessionsSection.addView(sessionsListContainer);
+        root.addView(sessionsSection, ssLp);
 
         // Target input (IP:port OR RustDesk ID)
         root.addView(makeLabel("IP del PC (red local) o ID de RustDesk (9 digitos):"));
@@ -89,7 +137,7 @@ public class MainActivity extends Activity {
 
         // Password input
         root.addView(makeLabel("Contrasena de RustDesk:"));
-        boolean savedRemember = prefs.getBoolean("remember_pw", false);
+        boolean savedRemember = prefs.getBoolean("remember_pw", true);
         passwordInput = makeInput(
                 savedRemember ? prefs.getString("last_pw", "") : "",
                 "Contrasena temporal o fija de RustDesk",
@@ -108,12 +156,12 @@ public class MainActivity extends Activity {
 
         enableAudioCheck = new CheckBox(this);
         enableAudioCheck.setText("Audio del PC");
-        enableAudioCheck.setTextColor(Color.parseColor("#81C784"));
+        enableAudioCheck.setTextColor(Color.parseColor("#CE93D8"));
         enableAudioCheck.setChecked(prefs.getBoolean("enable_audio", true));
 
         rememberPwCheck = new CheckBox(this);
-        rememberPwCheck.setText("Recordar contrasena");
-        rememberPwCheck.setTextColor(Color.parseColor("#CFD8DC"));
+        rememberPwCheck.setText("Guardar contrasena");
+        rememberPwCheck.setTextColor(Color.parseColor("#E1BEE7"));
         rememberPwCheck.setChecked(savedRemember);
 
         LinearLayout.LayoutParams halfCb = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -136,7 +184,7 @@ public class MainActivity extends Activity {
                 android.R.layout.simple_spinner_dropdown_item,
                 new String[]{"Calidad: Balanceada", "Calidad: Baja (rapida)", "Calidad: Alta"}
         ));
-        qualitySpinner.setBackgroundColor(Color.parseColor("#1E2732"));
+        qualitySpinner.setBackgroundColor(Color.parseColor(COL_INPUT));
 
         codecSpinner = new Spinner(this);
         codecSpinner.setAdapter(new ArrayAdapter<String>(
@@ -144,7 +192,7 @@ public class MainActivity extends Activity {
                 android.R.layout.simple_spinner_dropdown_item,
                 new String[]{"Codec: H.264 (HW RK3188)", "Codec: VP8", "Codec: Auto"}
         ));
-        codecSpinner.setBackgroundColor(Color.parseColor("#1E2732"));
+        codecSpinner.setBackgroundColor(Color.parseColor(COL_INPUT));
 
         LinearLayout.LayoutParams halfLeft = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         halfLeft.rightMargin = dp(8);
@@ -156,13 +204,13 @@ public class MainActivity extends Activity {
         // Primary Connect button
         Button connectBtn = new Button(this);
         connectBtn.setText("CONECTAR Y CONTROLAR PC");
-        connectBtn.setBackgroundColor(Color.parseColor("#00897B"));
+        connectBtn.setBackgroundColor(Color.parseColor(COL_PRIMARY));
         connectBtn.setTextColor(Color.WHITE);
         connectBtn.setTypeface(Typeface.DEFAULT_BOLD);
         connectBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         LinearLayout.LayoutParams cBtnLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(52)
+                dp(50)
         );
         cBtnLp.bottomMargin = dp(10);
         connectBtn.setOnClickListener(new View.OnClickListener() {
@@ -179,8 +227,8 @@ public class MainActivity extends Activity {
 
         final Button serverToggleBtn = new Button(this);
         serverToggleBtn.setText("Servidor ID/Relay (Opcional)");
-        serverToggleBtn.setBackgroundColor(Color.parseColor("#263238"));
-        serverToggleBtn.setTextColor(Color.parseColor("#B0BEC5"));
+        serverToggleBtn.setBackgroundColor(Color.parseColor(COL_SECONDARY));
+        serverToggleBtn.setTextColor(Color.parseColor("#E1BEE7"));
         serverToggleBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -191,7 +239,7 @@ public class MainActivity extends Activity {
 
         testBtn = new Button(this);
         testBtn.setText("Probar TCP");
-        testBtn.setBackgroundColor(Color.parseColor("#37474F"));
+        testBtn.setBackgroundColor(Color.parseColor("#4A148C"));
         testBtn.setTextColor(Color.WHITE);
         testBtn.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -204,10 +252,10 @@ public class MainActivity extends Activity {
         secRow.addView(testBtn, halfRight);
         root.addView(secRow);
 
-        // Expandable Custom Server box (for custom hbbs/hbbr or public RustDesk default)
+        // Expandable Custom Server box
         serverBox = new LinearLayout(this);
         serverBox.setOrientation(LinearLayout.VERTICAL);
-        serverBox.setBackgroundColor(Color.parseColor("#161E27"));
+        serverBox.setBackgroundColor(Color.parseColor(COL_CARD));
         serverBox.setPadding(dp(12), dp(12), dp(12), dp(12));
         serverBox.setVisibility(View.GONE);
         LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
@@ -231,10 +279,10 @@ public class MainActivity extends Activity {
         root.addView(serverBox, sbLp);
 
         logView = new TextView(this);
-        logView.setTextColor(Color.parseColor("#CFD8DC"));
+        logView.setTextColor(Color.parseColor("#DFC8F2"));
         logView.setTypeface(Typeface.MONOSPACE);
         logView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        logView.setBackgroundColor(Color.parseColor("#0B0F14"));
+        logView.setBackgroundColor(Color.parseColor(COL_LOG_BG));
         logView.setPadding(dp(12), dp(12), dp(12), dp(12));
         LinearLayout.LayoutParams logLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -244,7 +292,139 @@ public class MainActivity extends Activity {
         root.addView(logView, logLp);
 
         setContentView(scroll);
+        clearInputFocusAndHideKeyboard();
+        refreshSavedSessions();
         runSelfCheck();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshSavedSessions();
+        clearInputFocusAndHideKeyboard();
+    }
+
+    private void clearInputFocusAndHideKeyboard() {
+        if (root != null) {
+            root.requestFocus();
+        }
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && targetInput != null) {
+                imm.hideSoftInputFromWindow(targetInput.getWindowToken(), 0);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void refreshSavedSessions() {
+        List<SavedSession> sessions = SavedSessionStore.load(this);
+        sessionsListContainer.removeAllViews();
+        if (sessions.isEmpty()) {
+            sessionsSection.setVisibility(View.GONE);
+            return;
+        }
+        sessionsSection.setVisibility(View.VISIBLE);
+
+        for (final SavedSession entry : sessions) {
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.HORIZONTAL);
+            card.setGravity(Gravity.CENTER_VERTICAL);
+            card.setBackgroundColor(Color.parseColor(COL_CARD));
+            card.setPadding(dp(12), dp(9), dp(10), dp(9));
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+            );
+            cLp.bottomMargin = dp(6);
+
+            LinearLayout infoCol = new LinearLayout(this);
+            infoCol.setOrientation(LinearLayout.VERTICAL);
+            infoCol.setClickable(true);
+            infoCol.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    applySavedSession(entry);
+                    clearInputFocusAndHideKeyboard();
+                    appendLog("\n-> Sesion cargada: " + entry.target);
+                }
+            });
+
+            String headline = !entry.label.isEmpty() && !entry.label.equalsIgnoreCase(entry.target)
+                    ? entry.label + "  •  " + entry.target
+                    : entry.target;
+            TextView titleTv = new TextView(this);
+            titleTv.setText(headline);
+            titleTv.setTextColor(Color.WHITE);
+            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+            titleTv.setSingleLine(true);
+            titleTv.setEllipsize(TextUtils.TruncateAt.END);
+            infoCol.addView(titleTv);
+
+            String kindTag = RendezvousClient.isDirectAddress(entry.target) ? "LAN" : "ID";
+            String pwTag = !entry.password.isEmpty() ? "Clave guardada" : "Sin clave";
+            String audTag = entry.audio ? "Audio ON" : "Audio OFF";
+            TextView metaTv = new TextView(this);
+            metaTv.setText("[" + kindTag + "]  " + pwTag + "  •  " + audTag);
+            metaTv.setTextColor(Color.parseColor("#BA68C8"));
+            metaTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            infoCol.addView(metaTv);
+
+            card.addView(infoCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button goBtn = makeSmallBtn("Conectar", COL_PRIMARY_BRIGHT, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    applySavedSession(entry);
+                    launchSession();
+                }
+            });
+            LinearLayout.LayoutParams goLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(34));
+            goLp.leftMargin = dp(8);
+            card.addView(goBtn, goLp);
+
+            Button delBtn = makeSmallBtn("X", "#4A1B3D", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    SavedSessionStore.delete(MainActivity.this, entry.target);
+                    refreshSavedSessions();
+                }
+            });
+            LinearLayout.LayoutParams delLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+            delLp.leftMargin = dp(6);
+            card.addView(delBtn, delLp);
+
+            sessionsListContainer.addView(card, cLp);
+        }
+    }
+
+    private void applySavedSession(SavedSession entry) {
+        targetInput.setText(entry.target);
+        passwordInput.setText(entry.password);
+        rememberPwCheck.setChecked(!entry.password.isEmpty());
+        enableAudioCheck.setChecked(entry.audio);
+
+        if (entry.qualityVal == MessageOuterClass.ImageQuality.Low_VALUE) {
+            qualitySpinner.setSelection(1);
+        } else if (entry.qualityVal == MessageOuterClass.ImageQuality.Best_VALUE) {
+            qualitySpinner.setSelection(2);
+        } else {
+            qualitySpinner.setSelection(0);
+        }
+
+        if (entry.codecVal == MessageOuterClass.SupportedDecoding.PreferCodec.VP8_VALUE) {
+            codecSpinner.setSelection(1);
+        } else if (entry.codecVal == MessageOuterClass.SupportedDecoding.PreferCodec.Auto_VALUE) {
+            codecSpinner.setSelection(2);
+        } else {
+            codecSpinner.setSelection(0);
+        }
+
+        idServerInput.setText(entry.idServer);
+        relayServerInput.setText(entry.relayServer);
+        serverKeyInput.setText(entry.serverKey);
     }
 
     private void launchSession() {
@@ -260,6 +440,16 @@ public class MainActivity extends Activity {
         String relaySrv = relayServerInput.getText().toString().trim();
         String srvKey = serverKeyInput.getText().toString().trim();
 
+        int qIdx = qualitySpinner.getSelectedItemPosition();
+        int qualityVal = qIdx == 1 ? MessageOuterClass.ImageQuality.Low_VALUE
+                : qIdx == 2 ? MessageOuterClass.ImageQuality.Best_VALUE
+                : MessageOuterClass.ImageQuality.Balanced_VALUE;
+
+        int cIdx = codecSpinner.getSelectedItemPosition();
+        int codecVal = cIdx == 1 ? MessageOuterClass.SupportedDecoding.PreferCodec.VP8_VALUE
+                : cIdx == 2 ? MessageOuterClass.SupportedDecoding.PreferCodec.Auto_VALUE
+                : MessageOuterClass.SupportedDecoding.PreferCodec.H264_VALUE;
+
         SharedPreferences.Editor ed = getSharedPreferences(PREFS, MODE_PRIVATE).edit();
         ed.putString("last_host", raw);
         ed.putBoolean("remember_pw", remember);
@@ -274,15 +464,12 @@ public class MainActivity extends Activity {
         }
         ed.apply();
 
-        int qIdx = qualitySpinner.getSelectedItemPosition();
-        int qualityVal = qIdx == 1 ? MessageOuterClass.ImageQuality.Low_VALUE
-                : qIdx == 2 ? MessageOuterClass.ImageQuality.Best_VALUE
-                : MessageOuterClass.ImageQuality.Balanced_VALUE;
+        SavedSessionStore.saveOrUpdate(this, new SavedSession(
+                raw, "", remember ? pw : "", qualityVal, codecVal, audio,
+                idSrv, relaySrv, srvKey, System.currentTimeMillis()
+        ));
 
-        int cIdx = codecSpinner.getSelectedItemPosition();
-        int codecVal = cIdx == 1 ? MessageOuterClass.SupportedDecoding.PreferCodec.VP8_VALUE
-                : cIdx == 2 ? MessageOuterClass.SupportedDecoding.PreferCodec.Auto_VALUE
-                : MessageOuterClass.SupportedDecoding.PreferCodec.H264_VALUE;
+        clearInputFocusAndHideKeyboard();
 
         Intent intent = new Intent(this, SessionActivity.class);
         intent.putExtra(SessionActivity.EXTRA_TARGET, raw);
@@ -296,10 +483,25 @@ public class MainActivity extends Activity {
         startActivity(intent);
     }
 
+    private Button makeSmallBtn(String label, String bgHex, View.OnClickListener click) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        b.setBackgroundColor(Color.parseColor(bgHex));
+        b.setPadding(dp(10), dp(2), dp(10), dp(2));
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setOnClickListener(click);
+        return b;
+    }
+
     private TextView makeLabel(String text) {
         TextView tv = new TextView(this);
         tv.setText(text);
-        tv.setTextColor(Color.WHITE);
+        tv.setTextColor(Color.parseColor("#F3E5F5"));
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         return tv;
     }
@@ -310,8 +512,8 @@ public class MainActivity extends Activity {
         et.setHint(hint);
         et.setInputType(inputType);
         et.setTextColor(Color.WHITE);
-        et.setHintTextColor(Color.parseColor("#78909C"));
-        et.setBackgroundColor(Color.parseColor("#1E2732"));
+        et.setHintTextColor(Color.parseColor("#9575CD"));
+        et.setBackgroundColor(Color.parseColor(COL_INPUT));
         et.setPadding(dp(12), dp(10), dp(12), dp(10));
         return et;
     }
@@ -328,10 +530,10 @@ public class MainActivity extends Activity {
 
     private void runSelfCheck() {
         StringBuilder sb = new StringBuilder();
-        sb.append("=== LiteDesk v0.5.1 listo ===\n");
+        sb.append("=== LiteDesk v0.6 listo ===\n");
         sb.append(" * Red local: escribe IP:21118 (ej. 192.168.100.39:21118)\n");
         sb.append(" * Internet/NAT: escribe tu ID RustDesk de 9 digitos\n");
-        sb.append(" * Audio Opus + Puntero PC + Auto-refresco al volver + Portapapeles\n\n");
+        sb.append(" * Sesiones guardadas con clave + Audio + Puntero + Shift\n\n");
         sb.append("Equipo: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
                 .append(" | Android ").append(Build.VERSION.RELEASE)
                 .append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");

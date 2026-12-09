@@ -32,6 +32,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.litedesk.app.audio.AudioPlayer;
+import com.litedesk.app.data.SavedSessionStore;
 import com.litedesk.app.protocol.InputProtocol;
 import com.litedesk.app.protocol.RustDeskSession;
 import com.litedesk.app.video.CursorOverlayView;
@@ -59,9 +60,15 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     public static final String EXTRA_SERVER_KEY = "server_key";
 
     private static final long LONG_PRESS_MS = 450;
+    private static final long DOUBLE_TAP_MS = 450;
     private static final long MOVE_THROTTLE_MS = 16;
     private static final long[] REFRESH_RETRY_DELAYS_MS = {300L, 650L, 1200L, 2000L};
     private static final String SENTINEL = " ";
+
+    private static final String COL_PANEL = "#E6150E26";
+    private static final String COL_BTN_NEUTRAL = "#3A2861";
+    private static final String COL_BTN_PURPLE = "#7B1FA2";
+    private static final String COL_BTN_ACTIVE = "#8E24AA";
 
     private FrameLayout rootLayout;
     private SurfaceView surfaceView;
@@ -76,6 +83,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     private Button audioBtn;
     private Button cursorBtn;
     private Button rightClickBtn;
+    private Button shiftBtn;
     private Button ctrlBtn;
     private Button altBtn;
     private Button monitorBtn;
@@ -105,6 +113,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     private boolean toolsExpanded = false;
     private boolean trackpadMode = false;
     private boolean nextTapRightClick = false;
+    private boolean stickyShift = false;
     private boolean stickyCtrl = false;
     private boolean stickyAlt = false;
     private boolean updatingSentinel = false;
@@ -125,7 +134,13 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     private boolean longPressTriggered = false;
     private boolean twoFingerMoved = false;
     private long lastMoveSentMs = 0;
+    private long lastLeftTapMs = 0;
+    private float lastLeftTapSurfaceX = 0f;
+    private float lastLeftTapSurfaceY = 0f;
+    private int lastLeftTapRemoteX = 0;
+    private int lastLeftTapRemoteY = 0;
     private int touchSlopPx;
+    private int doubleTapSlopPx;
 
     private final Runnable refreshRetryRunnable = new Runnable() {
         @Override
@@ -172,7 +187,8 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         enterImmersive();
 
-        touchSlopPx = dp(12);
+        touchSlopPx = dp(18);
+        doubleTapSlopPx = dp(40);
         audioOn = getIntent().getBooleanExtra(EXTRA_AUDIO, true);
 
         rootLayout = new FrameLayout(this);
@@ -204,7 +220,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         overlayContainer = new LinearLayout(this);
         overlayContainer.setOrientation(LinearLayout.VERTICAL);
         overlayContainer.setGravity(Gravity.CENTER_HORIZONTAL);
-        overlayContainer.setBackgroundColor(Color.parseColor("#CC11161D"));
+        overlayContainer.setBackgroundColor(Color.parseColor(COL_PANEL));
         overlayContainer.setPadding(dp(20), dp(14), dp(20), dp(14));
 
         overlayStatus = new TextView(this);
@@ -213,7 +229,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         overlayStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         overlayContainer.addView(overlayStatus);
 
-        reconnectBtn = makeToolBtn("Reconectar", "#00897B", new View.OnClickListener() {
+        reconnectBtn = makeToolBtn("Reconectar", COL_BTN_ACTIVE, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 reconnectSession();
@@ -260,22 +276,22 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     private void buildFloatingToolbar() {
         LinearLayout topContainer = new LinearLayout(this);
         topContainer.setOrientation(LinearLayout.VERTICAL);
-        topContainer.setGravity(Gravity.RIGHT);
+        topContainer.setGravity(Gravity.CENTER_HORIZONTAL);
 
         LinearLayout headerRow = new LinearLayout(this);
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
-        headerRow.setBackgroundColor(Color.parseColor("#99000000"));
+        headerRow.setBackgroundColor(Color.parseColor("#B3120B24"));
         headerRow.setPadding(dp(8), dp(3), dp(4), dp(3));
 
         hudText = new TextView(this);
         hudText.setText("LiteDesk");
-        hudText.setTextColor(Color.parseColor("#81D4FA"));
+        hudText.setTextColor(Color.parseColor("#E1BEE7"));
         hudText.setTypeface(Typeface.MONOSPACE);
         hudText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         headerRow.addView(hudText);
 
-        toggleMenuBtn = makeToolBtn("Menu", "#0277BD", new View.OnClickListener() {
+        toggleMenuBtn = makeToolBtn("Menu", COL_BTN_ACTIVE, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 toolsExpanded = !toolsExpanded;
@@ -288,7 +304,8 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
 
         expandedTools = new LinearLayout(this);
         expandedTools.setOrientation(LinearLayout.VERTICAL);
-        expandedTools.setBackgroundColor(Color.parseColor("#CC11161D"));
+        expandedTools.setGravity(Gravity.CENTER_HORIZONTAL);
+        expandedTools.setBackgroundColor(Color.parseColor(COL_PANEL));
         expandedTools.setPadding(dp(6), dp(6), dp(6), dp(6));
         expandedTools.setVisibility(View.GONE);
 
@@ -298,7 +315,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         row1.setOrientation(LinearLayout.HORIZONTAL);
         scroll1.addView(row1);
 
-        row1.addView(makeToolBtn("Teclado", "#00897B", new View.OnClickListener() {
+        row1.addView(makeToolBtn("Teclado", COL_BTN_PURPLE, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 toggleKeyboard();
@@ -306,7 +323,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         }), btnParams(0));
 
         audioBtn = makeToolBtn(audioOn ? "Audio: ON" : "Audio: OFF",
-                audioOn ? "#2E7D32" : "#546E7A",
+                audioOn ? COL_BTN_ACTIVE : COL_BTN_NEUTRAL,
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -315,22 +332,22 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
                             session.setAudioEnabled(audioOn);
                         }
                         audioBtn.setText(audioOn ? "Audio: ON" : "Audio: OFF");
-                        audioBtn.setBackgroundColor(Color.parseColor(audioOn ? "#2E7D32" : "#546E7A"));
+                        audioBtn.setBackgroundColor(Color.parseColor(audioOn ? COL_BTN_ACTIVE : COL_BTN_NEUTRAL));
                     }
                 });
         row1.addView(audioBtn, btnParams(6));
 
-        modeBtn = makeToolBtn("Modo: Tactil", "#1565C0", new View.OnClickListener() {
+        modeBtn = makeToolBtn("Modo: Tactil", "#5E35B1", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 trackpadMode = !trackpadMode;
                 modeBtn.setText(trackpadMode ? "Modo: Mouse" : "Modo: Tactil");
-                modeBtn.setBackgroundColor(Color.parseColor(trackpadMode ? "#6A1B9A" : "#1565C0"));
+                modeBtn.setBackgroundColor(Color.parseColor(trackpadMode ? COL_BTN_ACTIVE : "#5E35B1"));
             }
         });
         row1.addView(modeBtn, btnParams(6));
 
-        cursorBtn = makeToolBtn("Cursor: ON", "#2E7D32", new View.OnClickListener() {
+        cursorBtn = makeToolBtn("Cursor: ON", COL_BTN_ACTIVE, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 cursorOn = !cursorOn;
@@ -341,12 +358,22 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
                     session.setShowRemoteCursor(cursorOn);
                 }
                 cursorBtn.setText(cursorOn ? "Cursor: ON" : "Cursor: OFF");
-                cursorBtn.setBackgroundColor(Color.parseColor(cursorOn ? "#2E7D32" : "#546E7A"));
+                cursorBtn.setBackgroundColor(Color.parseColor(cursorOn ? COL_BTN_ACTIVE : COL_BTN_NEUTRAL));
             }
         });
         row1.addView(cursorBtn, btnParams(6));
 
-        rightClickBtn = makeToolBtn("Clic Der", "#455A64", new View.OnClickListener() {
+        row1.addView(makeToolBtn("2x Clic", COL_BTN_PURPLE, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (session != null) {
+                    session.sendMouseDoubleClick(cursorX, cursorY, consumeModifiers());
+                    showBriefHud("Doble clic");
+                }
+            }
+        }), btnParams(6));
+
+        rightClickBtn = makeToolBtn("Clic Der", COL_BTN_NEUTRAL, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (trackpadMode) {
@@ -355,20 +382,20 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
                     }
                 } else {
                     nextTapRightClick = !nextTapRightClick;
-                    rightClickBtn.setBackgroundColor(Color.parseColor(nextTapRightClick ? "#EF6C00" : "#455A64"));
+                    rightClickBtn.setBackgroundColor(Color.parseColor(nextTapRightClick ? "#EF6C00" : COL_BTN_NEUTRAL));
                 }
             }
         });
         row1.addView(rightClickBtn, btnParams(6));
 
-        row1.addView(makeToolBtn("Pegar PC", "#455A64", new View.OnClickListener() {
+        row1.addView(makeToolBtn("Pegar PC", COL_BTN_NEUTRAL, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 sendTabletClipboardToPc();
             }
         }), btnParams(6));
 
-        monitorBtn = makeToolBtn("Monitor", "#37474F", new View.OnClickListener() {
+        monitorBtn = makeToolBtn("Monitor", COL_BTN_NEUTRAL, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (session != null) session.switchNextDisplay();
@@ -377,14 +404,14 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         monitorBtn.setVisibility(View.GONE);
         row1.addView(monitorBtn, btnParams(6));
 
-        row1.addView(makeToolBtn("Refrescar", "#0277BD", new View.OnClickListener() {
+        row1.addView(makeToolBtn("Refrescar", "#5E35B1", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (session != null) session.requestRefreshVideo();
             }
         }), btnParams(6));
 
-        row1.addView(makeToolBtn("Salir", "#C62828", new View.OnClickListener() {
+        row1.addView(makeToolBtn("Salir", "#B71C4A", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 userExiting = true;
@@ -394,7 +421,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
 
         expandedTools.addView(scroll1);
 
-        // Row 2: Quick PC keys + sticky modifiers
+        // Row 2: Quick PC keys + sticky Shift/Ctrl/Alt modifiers
         HorizontalScrollView scroll2 = new HorizontalScrollView(this);
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
@@ -409,7 +436,16 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         row2.addView(makeKeyBtn("Esc", MessageOuterClass.ControlKey.Escape), btnParams(0));
         row2.addView(makeKeyBtn("Tab", MessageOuterClass.ControlKey.Tab), btnParams(4));
 
-        ctrlBtn = makeToolBtn("Ctrl", "#37474F", new View.OnClickListener() {
+        shiftBtn = makeToolBtn("Shift", COL_BTN_NEUTRAL, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                stickyShift = !stickyShift;
+                updateModifierButtons();
+            }
+        });
+        row2.addView(shiftBtn, btnParams(4));
+
+        ctrlBtn = makeToolBtn("Ctrl", COL_BTN_NEUTRAL, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 stickyCtrl = !stickyCtrl;
@@ -418,7 +454,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         });
         row2.addView(ctrlBtn, btnParams(4));
 
-        altBtn = makeToolBtn("Alt", "#37474F", new View.OnClickListener() {
+        altBtn = makeToolBtn("Alt", COL_BTN_NEUTRAL, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 stickyAlt = !stickyAlt;
@@ -442,10 +478,9 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.RIGHT
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL
         );
         topLp.topMargin = dp(4);
-        topLp.rightMargin = dp(6);
         rootLayout.addView(topContainer, topLp);
     }
 
@@ -470,15 +505,15 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         keyboardBar = new LinearLayout(this);
         keyboardBar.setOrientation(LinearLayout.HORIZONTAL);
         keyboardBar.setGravity(Gravity.CENTER_VERTICAL);
-        keyboardBar.setBackgroundColor(Color.parseColor("#E611161D"));
+        keyboardBar.setBackgroundColor(Color.parseColor(COL_PANEL));
         keyboardBar.setPadding(dp(8), dp(6), dp(8), dp(6));
         keyboardBar.setVisibility(View.GONE);
 
         keyboardInput = new EditText(this);
         keyboardInput.setTextColor(Color.WHITE);
         keyboardInput.setHint("Escribe aqui para enviar texto al PC...");
-        keyboardInput.setHintTextColor(Color.parseColor("#78909C"));
-        keyboardInput.setBackgroundColor(Color.parseColor("#1E2732"));
+        keyboardInput.setHintTextColor(Color.parseColor("#9575CD"));
+        keyboardInput.setBackgroundColor(Color.parseColor("#251A3E"));
         keyboardInput.setPadding(dp(10), dp(6), dp(10), dp(6));
         keyboardInput.setSingleLine(true);
         keyboardInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -541,7 +576,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
 
         keyboardBar.addView(keyboardInput, new LinearLayout.LayoutParams(0, dp(38), 1f));
 
-        keyboardBar.addView(makeToolBtn("Borrar", "#455A64", new View.OnClickListener() {
+        keyboardBar.addView(makeToolBtn("Borrar", COL_BTN_NEUTRAL, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (session != null) {
@@ -550,7 +585,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
             }
         }), btnParams(6));
 
-        keyboardBar.addView(makeToolBtn("Enter", "#0277BD", new View.OnClickListener() {
+        keyboardBar.addView(makeToolBtn("Enter", COL_BTN_ACTIVE, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (session != null) {
@@ -559,7 +594,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
             }
         }), btnParams(6));
 
-        keyboardBar.addView(makeToolBtn("X", "#C62828", new View.OnClickListener() {
+        keyboardBar.addView(makeToolBtn("X", "#B71C4A", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 hideKeyboard();
@@ -619,7 +654,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     }
 
     private Button makeKeyBtn(String label, final MessageOuterClass.ControlKey key) {
-        return makeToolBtn(label, "#263238", new View.OnClickListener() {
+        return makeToolBtn(label, "#281B45", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (session != null) {
@@ -641,15 +676,18 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
     }
 
     private void updateModifierButtons() {
-        ctrlBtn.setBackgroundColor(Color.parseColor(stickyCtrl ? "#EF6C00" : "#37474F"));
-        altBtn.setBackgroundColor(Color.parseColor(stickyAlt ? "#EF6C00" : "#37474F"));
+        shiftBtn.setBackgroundColor(Color.parseColor(stickyShift ? "#EF6C00" : COL_BTN_NEUTRAL));
+        ctrlBtn.setBackgroundColor(Color.parseColor(stickyCtrl ? "#EF6C00" : COL_BTN_NEUTRAL));
+        altBtn.setBackgroundColor(Color.parseColor(stickyAlt ? "#EF6C00" : COL_BTN_NEUTRAL));
     }
 
     private List<MessageOuterClass.ControlKey> consumeModifiers() {
         List<MessageOuterClass.ControlKey> mods = new ArrayList<MessageOuterClass.ControlKey>();
+        if (stickyShift) mods.add(MessageOuterClass.ControlKey.Shift);
         if (stickyCtrl) mods.add(MessageOuterClass.ControlKey.Control);
         if (stickyAlt) mods.add(MessageOuterClass.ControlKey.Alt);
         if (!mods.isEmpty()) {
+            stickyShift = false;
             stickyCtrl = false;
             stickyAlt = false;
             runOnUiThread(new Runnable() {
@@ -717,7 +755,7 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
                     if (wheelY != 0 || wheelX != 0) {
                         scrollAccumY -= wheelY * step;
                         scrollAccumX -= wheelX * step;
-                        session.sendMouseWheel(wheelX, wheelY);
+                        session.sendMouseWheel(wheelX, wheelY, consumeModifiers());
                     }
                     return true;
                 }
@@ -793,11 +831,39 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
                     int btn = nextTapRightClick ? InputProtocol.MOUSE_BUTTON_RIGHT : InputProtocol.MOUSE_BUTTON_LEFT;
                     if (nextTapRightClick) {
                         nextTapRightClick = false;
-                        rightClickBtn.setBackgroundColor(Color.parseColor("#455A64"));
+                        rightClickBtn.setBackgroundColor(Color.parseColor(COL_BTN_NEUTRAL));
+                        lastLeftTapMs = 0L;
                     }
-                    int[] rc = trackpadMode ? new int[]{cursorX, cursorY} : mapTouch(event.getX(), event.getY());
-                    updateLocalCursor(rc[0], rc[1]);
-                    session.sendMouseClick(btn, cursorX, cursorY, consumeModifiers());
+                    float upX = event.getX();
+                    float upY = event.getY();
+                    long now = System.currentTimeMillis();
+                    if (btn == InputProtocol.MOUSE_BUTTON_LEFT) {
+                        boolean withinWindow = (now - lastLeftTapMs) <= DOUBLE_TAP_MS;
+                        boolean withinRadius = trackpadMode
+                                || Math.hypot(upX - lastLeftTapSurfaceX, upY - lastLeftTapSurfaceY) <= doubleTapSlopPx;
+                        if (withinWindow && withinRadius) {
+                            // Snap second click to exact pixel of first tap so Windows recognizes double-click
+                            int rx = trackpadMode ? cursorX : lastLeftTapRemoteX;
+                            int ry = trackpadMode ? cursorY : lastLeftTapRemoteY;
+                            lastLeftTapMs = 0L;
+                            updateLocalCursor(rx, ry);
+                            session.sendMouseClick(InputProtocol.MOUSE_BUTTON_LEFT, rx, ry, consumeModifiers());
+                            showBriefHud("Doble clic");
+                            return true;
+                        }
+                        int[] rc = trackpadMode ? new int[]{cursorX, cursorY} : mapTouch(upX, upY);
+                        lastLeftTapMs = now;
+                        lastLeftTapSurfaceX = upX;
+                        lastLeftTapSurfaceY = upY;
+                        lastLeftTapRemoteX = rc[0];
+                        lastLeftTapRemoteY = rc[1];
+                        updateLocalCursor(rc[0], rc[1]);
+                        session.sendMouseClick(InputProtocol.MOUSE_BUTTON_LEFT, cursorX, cursorY, consumeModifiers());
+                    } else {
+                        int[] rc = trackpadMode ? new int[]{cursorX, cursorY} : mapTouch(upX, upY);
+                        updateLocalCursor(rc[0], rc[1]);
+                        session.sendMouseClick(btn, cursorX, cursorY, consumeModifiers());
+                    }
                 }
                 return true;
         }
@@ -1007,6 +1073,9 @@ public class SessionActivity extends Activity implements SurfaceHolder.Callback,
         this.remoteHeight = height;
         this.cursorX = dx + width / 2;
         this.cursorY = dy + height / 2;
+        if (baseConfig != null && peerName != null && !peerName.isEmpty()) {
+            SavedSessionStore.updateLabel(SessionActivity.this, baseConfig.target, peerName);
+        }
         runOnUiThread(new Runnable() {
             @Override
             public void run() {

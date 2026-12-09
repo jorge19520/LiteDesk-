@@ -142,17 +142,19 @@ Como funcionara LiteDesk (APK ultraligero de ~2 a 4 MB):
 [*] 5.2 Implementar tunel por servidor Relay (hbbr, puerto 21117 TCP) para poder
         conectarte por ID de 9 digitos desde cualquier red / Internet.
 [*] 5.3 Anadir configuracion de servidores (publicos de RustDesk o servidor
-        propio: ID Server, Relay Server, Key) y lista de equipos recientes.
-[ ] 5.4 Compilar en GitHub Actions y probar conexion usando el ID de RustDesk
-        de tu PC.
+        propio: ID Server, Relay Server, Key) y lista de equipos recientes con
+        contrasena guardada por sesion.
+[*] 5.4 Compilar en GitHub Actions y probar conexion usando el ID de RustDesk
+        de tu PC (probado desde otra red externa via Relay).
 
 === FASE 6: PULIDO, ESTABILIDAD Y EXTRAS (VERSION 1.1+) ===
 [*] 6.1 Portapapeles de texto bidireccional (Clipboard entre tablet y PC).
 [*] 6.2 Selector de calidad y FPS (Alta / Balanceada / Ahorro Wi-Fi 2.4 GHz) y
         cambio entre multiples monitores (SwitchDisplay).
 [*] 6.3 Soporte opcional de audio remoto (AudioFrame Opus -> AudioTrack).
-[*] 6.4 Indicador de latencia (ms), puntero remoto visible del PC, reconexion
-        limpia y auto-refresco al volver de segundo plano, bloqueo o rotacion.
+[*] 6.4 Indicador de latencia (ms), puntero remoto visible del PC, tema morado,
+        menu centrado, boton Shift, doble clic ajustado, teclado sin apertura
+        automatica al iniciar, reconexion limpia y auto-refresco al volver.
 
 === FASE 7: FIRMA FINAL, PRUEBAS Y PUBLICACION EN GITHUB ===
 [ ] 7.1 Configurar firma de compilacion Release en GitHub Actions (keystore

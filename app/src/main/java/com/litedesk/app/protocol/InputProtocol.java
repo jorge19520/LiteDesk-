@@ -56,12 +56,22 @@ public final class InputProtocol {
     }
 
     public static MessageOuterClass.Message buildMouseWheel(int dx, int dy) {
-        MessageOuterClass.MouseEvent me = MessageOuterClass.MouseEvent.newBuilder()
+        return buildMouseWheel(dx, dy, null);
+    }
+
+    public static MessageOuterClass.Message buildMouseWheel(
+            int dx,
+            int dy,
+            List<MessageOuterClass.ControlKey> modifiers
+    ) {
+        MessageOuterClass.MouseEvent.Builder b = MessageOuterClass.MouseEvent.newBuilder()
                 .setMask(MOUSE_TYPE_WHEEL)
                 .setX(dx)
-                .setY(dy)
-                .build();
-        return MessageOuterClass.Message.newBuilder().setMouseEvent(me).build();
+                .setY(dy);
+        if (modifiers != null && !modifiers.isEmpty()) {
+            b.addAllModifiers(modifiers);
+        }
+        return MessageOuterClass.Message.newBuilder().setMouseEvent(b.build()).build();
     }
 
     public static MessageOuterClass.Message buildTextSeq(String seq) {

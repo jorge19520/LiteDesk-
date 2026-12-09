@@ -3,6 +3,8 @@ package com.litedesk.app;
 import com.iwebpp.crypto.TweetNaclFast;
 import com.litedesk.app.crypto.Blake2b;
 import com.litedesk.app.crypto.RustDeskCrypto;
+import com.litedesk.app.data.SavedSessionStore;
+import com.litedesk.app.data.SavedSessionStore.SavedSession;
 import com.litedesk.app.protocol.BytesCodec;
 
 import org.junit.Test;
@@ -10,7 +12,10 @@ import org.junit.Test;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 
 import hbb.MessageOuterClass;
 
@@ -229,6 +234,39 @@ public class ProtocolAndCryptoTest {
         assertEquals(0.55f,
                 com.litedesk.app.video.CursorOverlayView.computeCursorScale(640, 360, 3840, 2160),
                 0.001f);
+    }
+
+    @Test
+    public void testSavedSessionStoreAndShiftModifiers() {
+        List<SavedSession> list = new ArrayList<SavedSession>();
+        list = SavedSessionStore.upsertList(list, new SavedSession(
+                "192.168.100.39:21118", "desktop-pc", "pass|with:chars\n123",
+                1, 2, true, "", "", "", 1000L
+        ), 10);
+        list = SavedSessionStore.upsertList(list, new SavedSession(
+                "123 456 789", "oficina", "miClave99",
+                2, 4, false, "rs-ny.rustdesk.com", "", "", 2000L
+        ), 10);
+        // Re-connecting to ID without spaces should deduplicate cleanly
+        list = SavedSessionStore.upsertList(list, new SavedSession(
+                "123456789", "", "nuevaClave",
+                2, 4, true, "rs-ny.rustdesk.com", "", "", 3000L
+        ), 10);
+
+        String wire = SavedSessionStore.serialize(list);
+        List<SavedSession> parsed = SavedSessionStore.deserialize(wire);
+        assertEquals(2, parsed.size());
+        assertEquals("123456789", parsed.get(0).target);
+        assertEquals("oficina", parsed.get(0).label);
+        assertEquals("nuevaClave", parsed.get(0).password);
+        assertTrue(parsed.get(0).audio);
+        assertEquals("pass|with:chars\n123", parsed.get(1).password);
+
+        List<MessageOuterClass.ControlKey> shiftOnly =
+                Collections.singletonList(MessageOuterClass.ControlKey.Shift);
+        MessageOuterClass.Message wheelShift =
+                com.litedesk.app.protocol.InputProtocol.buildMouseWheel(0, 1, shiftOnly);
+        assertEquals(MessageOuterClass.ControlKey.Shift, wheelShift.getMouseEvent().getModifiers(0));
     }
 
     private static byte[] hexToBytes(String s) {
